@@ -36,6 +36,8 @@ Alles lässt sich je Turnier ändern.
 
 - **Automatisch**: Nach jeder Änderung wird ein Zwischenstand im Browser gespeichert. Er bleibt nur in diesem Browser auf diesem Gerät.
 - **Backup speichern** (oben rechts): Lädt den kompletten Stand als `Turnier_JJJJ-MM-TT_HHMM.json` herunter, einschließlich Urkundenvorlage.
+- **Auto-Backup** (oben rechts, nur Edge oder Chrome am Computer): Einmal eine Datei wählen, z. B. auf OneDrive oder einem USB-Stick. Danach schreibt die App den kompletten Stand etwa 2 Sekunden nach jeder Änderung in diese Datei, immer in dieselbe Datei. Die Kopfzeile zeigt Dateiname und Uhrzeit. Nach dem Neuladen der Seite einmal auf **„Auto-Backup fortsetzen“** klicken, weil der Browser die Schreiberlaubnis neu bestätigen lässt. „Neues Turnier“ beendet das Auto-Backup, damit die Datei des alten Turniers nicht überschrieben wird. Laden geht wie bei jedem Backup über „Backup laden“.
+- **Erinnerung**: Läuft kein Auto-Backup, z. B. auf dem iPad oder in Firefox, erinnert die App alle 20 Minuten, wenn es Änderungen ohne Backup gibt.
 - **Backup laden**: Stellt einen Stand vollständig wieder her, nach einem Warnhinweis. So geht es auf einem anderen Gerät weiter.
 - Wer Browserdaten löscht oder in einem privaten Fenster arbeitet, verliert den Zwischenstand. Deshalb am Turniertag regelmäßig ein Backup speichern.
 - **Neues Turnier**: Übernimmt auf Wunsch Hallen, Zeiten, Punkteschema und Urkundenvorlage als Vorbelegung.

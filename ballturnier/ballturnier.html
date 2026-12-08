@@ -81,6 +81,7 @@ label.check { display: inline-flex; gap: .5rem; align-items: center; min-height:
 .btn-primaer:hover { background: var(--blau-900); }
 .btn-hell { background: transparent; color: #fff; border-color: rgba(255,255,255,.55); }
 .btn-hell:hover { background: rgba(255,255,255,.12); }
+.btn-hell.btn-warn { border-color: #ffd27a; color: #ffd27a; }
 .btn-gefahr { border-color: var(--rot); color: var(--rot); }
 .btn-gefahr:hover { background: var(--rot-100); }
 .btn-klein { min-height: 36px; padding: .25rem .6rem; font-size: .88rem; }
@@ -249,6 +250,7 @@ tr.gleichstand td { background: var(--gelb-100); }
     </div>
     <button class="btn btn-hell" data-global="backup-speichern" title="Kompletten Turnierstand als .json-Datei herunterladen">Backup speichern</button>
     <button class="btn btn-hell" data-global="backup-laden" title="Turnierstand aus einer .json-Datei wiederherstellen">Backup laden</button>
+    <button class="btn btn-hell" data-global="autobackup" id="knopf-autobackup" title="Automatisch in eine gewählte Datei sichern (Edge/Chrome)">Auto-Backup</button>
     <button class="btn btn-hell" data-global="verlauf" title="Frühere Stände ansehen und wiederherstellen (Rückgängig)">↶ Frühere Stände</button>
     <input type="file" id="backup-datei" accept=".json,application/json" hidden>
   </div>
@@ -674,6 +676,7 @@ const Speicher = {
     catch (e) { this.fehler = e; console.warn(e); }
     UI.kopfAktualisieren();
     Verlauf.automatisch();
+    AutoBackup.vormerken();
   },
   async vorlageSpeichern(dataUrl) {
     try { await IDB.setzen('vorlage', dataUrl); try { localStorage.removeItem(LS_VORLAGE); } catch (e) { /* egal */ } return true; }
@@ -840,6 +843,155 @@ const Backup = {
     UI.toast('Backup geladen.', 'ok');
   }
 };
+
+/* ---------- Automatisches Backup in eine Datei ----------
+   Edge/Chrome am Computer (File System Access API): Die Lehrkraft wählt einmal eine Datei
+   (z. B. auf OneDrive oder USB-Stick); danach wird der komplette Stand (wie „Backup speichern“,
+   inkl. eigener Urkundenvorlage) kurz nach jeder Änderung in diese Datei geschrieben.
+   Die Dateiverknüpfung wird in IndexedDB gemerkt; nach dem Neuladen muss der Browser die
+   Schreiberlaubnis per Klick erneut bestätigen („Auto-Backup fortsetzen“).
+   Andere Browser (Firefox, Safari/iPad): Erinnerung, wenn seit 20 Minuten kein Backup gespeichert wurde. */
+const AutoBackup = {
+  VERZOEGERUNG: 2000,
+  handle: null, name: '',
+  aktiv: false,            // schreibt nach jeder Änderung
+  brauchtErlaubnis: false, // Datei bekannt, Browser muss Schreiberlaubnis neu bestätigen
+  geschriebenUm: null, fehler: null,
+  _timer: null, _laeuft: false, _nochmal: false,
+  unterstuetzt() { return typeof window.showSaveFilePicker === 'function' && window.isSecureContext !== false; },
+  /** Beim Start: gemerkte Datei wieder aufnehmen (falls die Erlaubnis noch besteht). */
+  async init() {
+    if (!this.unterstuetzt()) return;
+    let h = null;
+    try { h = await IDB.lesen('autobackup'); } catch (e) { return; }
+    if (!h || typeof h.createWritable !== 'function') return;
+    this.handle = h; this.name = String(h.name || '');
+    let p = 'prompt';
+    try { p = await h.queryPermission({ mode: 'readwrite' }); } catch (e) { /* bleibt prompt */ }
+    if (p === 'granted') { this.aktiv = true; this.vormerken(); } else this.brauchtErlaubnis = true;
+    UI.kopfAktualisieren();
+  },
+  /** Datei wählen und starten (muss aus einem Klick heraus aufgerufen werden). */
+  async starten() {
+    let h;
+    try {
+      h = await window.showSaveFilePicker({
+        suggestedName: `Turnier_${dateiname(S.turnier.name || 'Ballturnier') || 'Ballturnier'}_Autobackup.json`,
+        types: [{ description: 'Turnier-Backup (JSON)', accept: { 'application/json': ['.json'] } }]
+      });
+    } catch (e) {
+      if (e && e.name !== 'AbortError') UI.toast('Datei konnte nicht gewählt werden: ' + e.message, 'fehler', 6000);
+      return false;
+    }
+    this.handle = h; this.name = String(h.name || ''); this.aktiv = true; this.brauchtErlaubnis = false; this.fehler = null;
+    try { await IDB.setzen('autobackup', h); } catch (e) { /* dann nur bis zum Schließen der Seite */ }
+    await this.schreiben();
+    if (this.aktiv && !this.fehler) UI.toast(`Auto-Backup läuft: ${this.name}`, 'ok', 5000);
+    return true;
+  },
+  /** Nach dem Neuladen: Schreiberlaubnis erneut einholen (Klick nötig). */
+  async fortsetzen() {
+    if (!this.handle) return this.starten();
+    let p = 'denied';
+    try { p = await this.handle.requestPermission({ mode: 'readwrite' }); } catch (e) { /* abgelehnt */ }
+    if (p !== 'granted') { UI.toast('Ohne Erlaubnis kann das Auto-Backup nicht schreiben.', 'fehler', 5000); return false; }
+    this.aktiv = true; this.brauchtErlaubnis = false; this.fehler = null;
+    await this.schreiben();
+    if (this.aktiv && !this.fehler) UI.toast(`Auto-Backup läuft wieder: ${this.name}`, 'ok', 4000);
+    return true;
+  },
+  async beenden() {
+    clearTimeout(this._timer); this._timer = null;
+    this.aktiv = false; this.brauchtErlaubnis = false; this.handle = null; this.name = ''; this.geschriebenUm = null; this.fehler = null;
+    try { await IDB.setzen('autobackup', null); } catch (e) { /* egal */ }
+    UI.kopfAktualisieren();
+  },
+  /** Nach jeder gespeicherten Änderung: kurz warten, dann schreiben (mehrere Eingaben → ein Schreibvorgang). */
+  vormerken() {
+    if (!this.aktiv) return;
+    clearTimeout(this._timer);
+    this._timer = setTimeout(() => { this._timer = null; this.schreiben(); }, this.VERZOEGERUNG);
+  },
+  /** Ausstehende Änderung sofort schreiben (z. B. wenn das Fenster in den Hintergrund geht). */
+  sofort() { if (this._timer) { clearTimeout(this._timer); this._timer = null; this.schreiben(); } },
+  async schreiben() {
+    if (!this.aktiv || !this.handle || Speicher.gesperrt) return;
+    if (this._laeuft) { this._nochmal = true; return; }
+    this._laeuft = true;
+    const daten = JSON.stringify(S, null, 1), h = this.handle;   // Stand jetzt festhalten (S kann sich während des Schreibens ändern)
+    try {
+      const w = await h.createWritable();
+      await w.write(new Blob([daten], { type: 'application/json' }));
+      await w.close();
+      this.geschriebenUm = new Date(); this.fehler = null;
+    } catch (e) {
+      const neu = !this.fehler;
+      this.fehler = e;
+      if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) { this.aktiv = false; this.brauchtErlaubnis = true; }
+      if (neu) UI.toast('Auto-Backup konnte nicht in die Datei schreiben. Bitte „Backup speichern“ nutzen oder Auto-Backup neu starten.', 'fehler', 8000);
+      console.warn('Auto-Backup:', e);
+    } finally {
+      this._laeuft = false;
+      UI.kopfAktualisieren();
+      if (this._nochmal) { this._nochmal = false; this.vormerken(); }
+    }
+  },
+  /** Kurztext für die Kopfzeile: { text, warn } oder null (dann gilt die normale Backup-Anzeige). */
+  status() {
+    const uhr = d => d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    if (this.aktiv && this.fehler) return { text: '⚠ Auto-Backup fehlgeschlagen', warn: true };
+    if (this.aktiv) return { text: `Auto-Backup: ${this.name}${this.geschriebenUm ? ' · ' + uhr(this.geschriebenUm) : ''}`, warn: false };
+    if (this.brauchtErlaubnis) return { text: 'Auto-Backup pausiert – bitte fortsetzen', warn: true };
+    return null;
+  },
+  knopfText() { return this.aktiv ? (this.fehler ? 'Auto-Backup ⚠' : 'Auto-Backup ✓') : this.brauchtErlaubnis ? 'Auto-Backup fortsetzen' : 'Auto-Backup'; },
+  /** Dialog: erklären, starten, fortsetzen, andere Datei, beenden. */
+  async dialog() {
+    if (!this.unterstuetzt()) {
+      return UI.meldung('Automatisches Backup', `<p>Das automatische Speichern in eine Datei funktioniert nur in <b>Edge oder Chrome am Computer</b>.</p>
+        <p>In diesem Browser gilt: Der Zwischenstand wird weiterhin automatisch im Browser gespeichert, und die App <b>erinnert alle 20 Minuten</b>,
+        wenn es Änderungen ohne Backup gibt. Dann bitte „Backup speichern“ tippen.</p>`);
+    }
+    const uhr = this.geschriebenUm ? this.geschriebenUm.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+    const erkl = `<p class="klein">Der komplette Stand (wie „Backup speichern“, mit eigener Urkundenvorlage) wird kurz nach jeder Änderung in die gewählte Datei geschrieben –
+      immer dieselbe Datei, sie wird jeweils überschrieben. Tipp: Datei auf OneDrive oder einem USB-Stick ablegen, dann ist der Stand auch bei einem Laptop-Ausfall sicher.
+      Nach dem Neuladen der Seite fragt der Browser einmal nach, ob die App weiter in die Datei schreiben darf.</p>`;
+    let knoepfe, html;
+    if (this.aktiv) {
+      html = `<p>Auto-Backup läuft in die Datei <b>${esc(this.name)}</b>.${uhr ? `<br>Zuletzt geschrieben: ${esc(uhr)} Uhr.` : ''}</p>
+        ${this.fehler ? '<div class="hinweis warn">Der letzte Schreibversuch ist fehlgeschlagen. Bitte „Andere Datei wählen“ oder „Backup speichern“.</div>' : ''}${erkl}`;
+      knoepfe = [{ text: 'Schließen', wert: false }, { text: 'Auto-Backup beenden', wert: 'beenden', klasse: 'btn-gefahr' }, { text: 'Andere Datei wählen', wert: 'starten' }, { text: 'Jetzt schreiben', wert: 'jetzt', klasse: 'btn-primaer' }];
+    } else if (this.brauchtErlaubnis) {
+      html = `<p>Das Auto-Backup in die Datei <b>${esc(this.name)}</b> ist pausiert, weil die Seite neu geladen wurde. Der Browser braucht eine kurze Bestätigung.</p>${erkl}`;
+      knoepfe = [{ text: 'Abbrechen', wert: false }, { text: 'Beenden', wert: 'beenden', klasse: 'btn-gefahr' }, { text: 'Andere Datei wählen', wert: 'starten' }, { text: 'Fortsetzen', wert: 'fortsetzen', klasse: 'btn-primaer' }];
+    } else {
+      html = `<p>Statt regelmäßig „Backup speichern“ zu klicken, kann die App automatisch in eine Datei sichern.</p>${erkl}`;
+      knoepfe = [{ text: 'Abbrechen', wert: false }, { text: 'Datei wählen und starten', wert: 'starten', klasse: 'btn-primaer' }];
+    }
+    const w = await UI.dialog({ titel: 'Automatisches Backup in Datei', html, knoepfe });
+    if (w === 'starten') return this.starten();
+    if (w === 'fortsetzen') return this.fortsetzen();
+    if (w === 'jetzt') { clearTimeout(this._timer); this._timer = null; await this.schreiben(); if (!this.fehler) UI.toast('Auto-Backup geschrieben.', 'ok'); return; }
+    if (w === 'beenden') { await this.beenden(); UI.toast('Auto-Backup beendet. Die Datei bleibt erhalten.', 'ok'); }
+  }
+};
+
+/** Erinnerung ans Backup, wenn kein Auto-Backup läuft (alle 20 Minuten bei ungesicherten Änderungen). */
+const Erinnerung = {
+  MS: 20 * 60000,
+  seit: Date.now(),
+  pruefen() {
+    if (!S || AutoBackup.aktiv || Speicher.gesperrt || !S.klassen.length) return;
+    const lb = S.meta.letztesBackup || 0, jetzt = Date.now();
+    if (!(S.meta.geaendertAm > lb + 1000)) return;               // nichts Neues seit dem letzten Backup
+    if (jetzt - Math.max(lb, this.seit) < this.MS) return;
+    this.seit = jetzt;
+    UI.toast(AutoBackup.unterstuetzt()
+      ? 'Erinnerung: Seit über 20 Minuten kein Backup. Bitte „Backup speichern“ – oder „Auto-Backup“ einschalten.'
+      : 'Erinnerung: Seit über 20 Minuten kein Backup. Bitte „Backup speichern“.', 'fehler', 9000);
+  }
+};
+
 
 
 /* ==========================================================================
@@ -2367,8 +2519,10 @@ const UI = {
     else if (Speicher.fehler) { ss.innerHTML = '<span class="warn">⚠ Speichern im Browser fehlgeschlagen – Backup speichern!</span>'; }
     else if (Speicher.gespeichertUm) ss.textContent = 'Zwischenstand gespeichert ' + Speicher.gespeichertUm.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
     else ss.textContent = 'Zwischenstand wird automatisch gespeichert';
-    const bs = $('#backupstatus'), lb = S.meta.letztesBackup;
-    if (!lb) { bs.innerHTML = '<span class="warn">Noch kein Backup gespeichert</span>'; }
+    const bs = $('#backupstatus'), lb = S.meta.letztesBackup, ab = AutoBackup.status();
+    const kab = $('#knopf-autobackup'); if (kab) { kab.textContent = AutoBackup.knopfText(); kab.classList.toggle('btn-warn', !!(ab && ab.warn)); }
+    if (ab) { bs.innerHTML = `<span class="${esc(ab.warn ? 'warn' : '')}">${esc(ab.text)}</span>`; }
+    else if (!lb) { bs.innerHTML = '<span class="warn">Noch kein Backup gespeichert</span>'; }
     else {
       const min = Math.floor((Date.now() - lb) / 60000);
       const txt = min < 1 ? 'gerade eben' : min < 60 ? `vor ${min} Minute${min === 1 ? '' : 'n'}` : min < 1440 ? `vor ${Math.floor(min / 60)} Std. ${min % 60} Min.` : 'am ' + new Date(lb).toLocaleDateString('de-DE');
@@ -2445,6 +2599,7 @@ function ereignisseEinrichten() {
       if (g.dataset.global === 'backup-speichern') Backup.speichern();
       if (g.dataset.global === 'backup-laden') $('#backup-datei').click();
       if (g.dataset.global === 'verlauf') Verlauf.zeigen();
+      if (g.dataset.global === 'autobackup') AutoBackup.dialog();
     }
   });
   $('#backup-datei').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) Backup.laden(f); });
@@ -2505,7 +2660,10 @@ function ereignisseEinrichten() {
     if (e.key !== LS_KEY || !e.newValue) return;
     try { const d = JSON.parse(e.newValue); if (d.meta?.fenster && d.meta.fenster !== FENSTER_ID) Konflikt.melden(d.meta.geaendertAm); } catch (err) { /* egal */ }
   });
-  setInterval(() => UI.kopfAktualisieren(), 30000);
+  setInterval(() => { UI.kopfAktualisieren(); Erinnerung.pruefen(); }, 30000);
+  // Fenster wird verlassen/verdeckt → ausstehendes Auto-Backup sofort schreiben
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') AutoBackup.sofort(); });
+  window.addEventListener('pagehide', () => AutoBackup.sofort());
 }
 
 
@@ -3759,10 +3917,12 @@ UI.RENDER.einstellungen = () => {
       <div class="zeile">
         <button class="btn btn-primaer" data-a="backup-speichern">Backup speichern</button>
         <button class="btn" data-a="backup-laden">Backup laden</button>
+        <button class="btn" data-a="autobackup">Auto-Backup …</button>
         <button class="btn" data-a="verlauf">↶ Frühere Stände …</button>
         <span class="trenner"></span>
         <button class="btn btn-gefahr" data-a="neues-turnier">Neues Turnier …</button>
       </div>
+      <p class="klein"><b>Auto-Backup</b> (Edge/Chrome am Computer): Einmal eine Datei wählen, z. B. auf OneDrive oder USB-Stick – danach wird der komplette Stand nach jeder Änderung automatisch hineingeschrieben. In anderen Browsern (z. B. iPad) erinnert die App alle 20 Minuten an das Backup.</p>
       <p class="klein"><b>Frühere Stände</b> (Rückgängig): Vor größeren Aktionen und alle 3 Minuten sichert die App den Stand automatisch; die letzten 20 lassen sich wiederherstellen. Sie liegen nur in diesem Browser – das Backup ersetzen sie nicht.</p>
       <p class="klein"><b>Nur in einem Fenster arbeiten:</b> Ist das Turnier in zwei Fenstern/Tabs offen und wird in beiden geändert, warnt die App und lässt wählen, welcher Stand gilt.</p>
       <p class="klein">Hinweis: Wird der Browser-Speicher gelöscht (Verlauf/Websitedaten löschen, privates Fenster), ist der Zwischenstand weg – dann hilft nur das Backup.</p></div>`;
@@ -3795,6 +3955,7 @@ AKTION['tb-move'] = el => {
 AKTION['backup-speichern'] = () => Backup.speichern();
 AKTION['backup-laden'] = () => $('#backup-datei').click();
 AKTION.verlauf = () => Verlauf.zeigen();
+AKTION.autobackup = () => AutoBackup.dialog();
 AKTION['neues-turnier'] = async () => {
   const r = await UI.dialog({
     titel: 'Neues Turnier anlegen',
@@ -3810,6 +3971,9 @@ AKTION['neues-turnier'] = async () => {
   if (r.wert === 'backup') { Backup.speichern(); return AKTION['neues-turnier'](); }
   if (r.wert !== true) return;
   await Verlauf.punkt('vor „Neues Turnier“');
+  // Auto-Backup gehört zum bisherigen Turnier – nicht mit dem neuen überschreiben
+  const autoWar = AutoBackup.aktiv || AutoBackup.brauchtErlaubnis;
+  if (autoWar) { AutoBackup.sofort(); await AutoBackup.beenden(); }
   const alt = S, neu = neuerStand(), d = r.daten;
   if (d.rahmen) {
     neu.hallen = clone(alt.hallen);
@@ -3829,7 +3993,7 @@ AKTION['neues-turnier'] = async () => {
   UI.auswahl = null; UI.letzteErzeugung = null;
   Speicher.speichern(true);
   UI.wechsle('rahmen');
-  UI.toast('Neues Turnier angelegt.', 'ok');
+  UI.toast(autoWar ? 'Neues Turnier angelegt. Das Auto-Backup des alten Turniers wurde beendet – für das neue bitte neu starten.' : 'Neues Turnier angelegt.', 'ok', autoWar ? 7000 : 3500);
 };
 
 /* ==========================================================================
@@ -3845,6 +4009,7 @@ async function start() {
   if (neu) Speicher.speichern(true);
   Verlauf.letzteAuto = Date.now();
   UI.render();
+  AutoBackup.init();
 }
 start();
 
