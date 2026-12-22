@@ -22,7 +22,7 @@ Alles lässt sich je Turnier ändern.
    - PDF: Gesamtplan, **Gesamtablauf** (Vorrunde, Treffen, Platzierungsspiele, Siegerehrung auf einer Seite), Pläne je Feld (für Halle 7 mit Spalten für Zeit und Punkte) und Laufzettel je Klasse.
 5. **Ergebnisse**: Tore bzw. Körbe je Spiel eintragen; beim Ballparcours die Punkte (Zeit optional). Enter springt ins nächste Feld. Rechts steht die Tabelle live.
 6. **Tabelle**: Rangliste je Gruppe nach Punkten. Gruppenübergreifende Spiele zählen für die eigene Klasse. Bei Gleichstand lässt sich die Reihenfolge manuell festlegen (Los).
-7. **Platzierungsspiele**: Gruppenpaare frei einstellbar (z. B. A–B und C–D); je Paar 1. gegen 1., 2. gegen 2. usw.
+7. **Platzierungsspiele** (auch schon vor der Vorrunde planbar: in Schritt 4 **„Endrunde einplanen“** anhaken; Gesamtspielplan, Hallenpläne und Laufzettel enthalten sie dann mit Platzhaltern wie „1. Gruppe A – 1. Gruppe B“, die Klassen erscheinen automatisch, sobald alle Vorrunden-Ergebnisse eingetragen sind): Gruppenpaare frei einstellbar (z. B. A–B und C–D); je Paar 1. gegen 1., 2. gegen 2. usw.
    - Weitere Runden (bei 2, 4 oder 8 Gruppenpaaren) je Rang wählbar: Sieger gegen Sieger, Verlierer gegen Verlierer – bei A–B und C–D z. B. Finale (Sieger 1.A–1.B gegen Sieger 1.C–1.D) und Spiel um Platz 3. Voreingestellt nur für die Gruppenersten; ohne weitere Runde entscheiden die Vorrundenpunkte.
    - Gruppe C bekommt ein Sonderspiel mit frei wählbaren Namen (voreingestellt „Allstars Gruppe C – Allstars“). Ihre Platzierung ergibt sich aus den Vorrundenpunkten.
    - Klassen ohne Gegenplatz (z. B. 5. Gruppe B) bekommen ein Zusatzspiel mit frei wählbarem Gegner, ohne Einfluss auf die Platzierung.

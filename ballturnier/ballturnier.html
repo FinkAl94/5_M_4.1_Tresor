@@ -574,6 +574,7 @@ const teamName = (sp, seite) => {
   const k = sp['klasse' + seite]; if (k) return klasseName(k);
   const t = sp['text' + seite]; if (t) return t;
   if (istParcours(sp)) return seite === 'B' ? '' : '?';
+  if (sp.art === 'paar' || (sp.art === 'einzeln' && seite === 'A')) return sp['label' + seite] || '?';   // Endrunde vor Abschluss der Vorrunde: „1. Gruppe A“
   if (sp.art === 'folge') return sp['label' + seite] || '?';   // Teilnehmer steht noch nicht fest (z. B. „Sieger 1. Gr. A–1. Gr. B“)
   return sp.art === 'einzeln' && seite === 'B' ? 'Gegner offen' : '?';
 };
@@ -1784,6 +1785,25 @@ const Playoff = {
     });
     return res;
   },
+  /** true, solange in der Vorrunde noch Ergebnisse fehlen – dann zeigt die Endrunde nur Plätze statt Klassen. */
+  vorlaeufig() { const vr = vorrundenSpiele(); return !(vr.length && vr.every(hatErgebnis)); },
+  /** Setzt die Teilnehmer der Endrunde: leer, solange die Vorrunde offen ist, danach laut Tabelle. Gespielte Spiele bleiben. */
+  sync() {
+    const offen = this.vorlaeufig(), soll = offen ? null : this.soll();
+    playoffSpiele().forEach(g => {
+      if (hatErgebnis(g)) return;
+      if (istPaar(g)) {
+        const e = soll?.erste.find(x => x.paarIdx === (g.paarIdx ?? 0) && x.rang === (g.rang ?? g.nr));
+        if (offen) { g.klasseA = null; g.klasseB = null; } else if (e) { g.klasseA = e.klasseA; g.klasseB = e.klasseB; }
+      } else if (g.art === 'einzeln') {
+        const e = soll?.einzeln.find(x => x.paarIdx === (g.paarIdx ?? 0) && x.rang === g.rang);
+        if (offen) g.klasseA = null; else if (e) g.klasseA = e.klasseId;
+      }
+    });
+    this.aufloesen();
+  },
+  /** Endrunde eingeschaltet und angelegt? */
+  geplant() { return S.einstellungen.playoffsAktiv && playoffSpiele().length > 0; },
   /** Spiele der Folgerunden eines Rangs: Sieger gegen Sieger, Verlierer gegen Verlierer (Präfix S/V = Weg dorthin). */
   folgeStruktur(rang, ersteKeys) {
     const n = this.folgeRunden(rang), out = [];
@@ -1889,16 +1909,16 @@ const Playoff = {
   },
   /** Vergleicht vorhandene Spiele mit den Soll-Paarungen laut Tabelle. */
   abweichungen() {
-    const soll = this.soll(), out = [], keys = new Set();
+    const soll = this.soll(), out = [], keys = new Set(), offen = this.vorlaeufig();
     soll.erste.forEach(e => {
       const key = `paar:${e.paarIdx}:${e.rang}`, g = this.finde(key); keys.add(key);
       if (!g) out.push(`Spiel ${this.kurzLabel(e.labelA)} – ${this.kurzLabel(e.labelB)} fehlt`);
-      else if (g.klasseA !== e.klasseA || g.klasseB !== e.klasseB) out.push(`${this.bezeichnung(g)}: laut Tabelle jetzt ${klasseName(e.klasseA)} – ${klasseName(e.klasseB)}`);
+      else if (!offen && (g.klasseA !== e.klasseA || g.klasseB !== e.klasseB)) out.push(`${this.bezeichnung(g)}: laut Tabelle jetzt ${klasseName(e.klasseA)} – ${klasseName(e.klasseB)}`);
     });
     soll.einzeln.forEach(e => {
       const g = this.finde(`einzeln:${e.paarIdx}:${e.rang}`);
       if (!g) out.push(`Zusatzspiel für ${e.label} fehlt`);
-      else if (g.klasseA !== e.klasseId) out.push(`Zusatzspiel: laut Tabelle jetzt ${klasseName(e.klasseId)} (${e.label})`);
+      else if (!offen && g.klasseA !== e.klasseId) out.push(`Zusatzspiel: laut Tabelle jetzt ${klasseName(e.klasseId)} (${e.label})`);
     });
     playoffSpiele().filter(istPaar).forEach(g => { if (!keys.has(this.schluessel(g))) out.push(`${this.bezeichnung(g)} ist laut Tabelle nicht mehr vorgesehen`); });
     return out;
@@ -1937,9 +1957,9 @@ const Playoff = {
       this.andereGruppen().forEach(g => this.sonderspielNeu(`Allstars ${g.name}`, 'Allstars'));
       S.playoff.sonderAngelegt = true;
     }
-    this.aufloesen();
     this.standardSportarten();
     this.planen(false);
+    this.sync();
     return warn;
   },
   sonderspielNeu(textA, textB) {
@@ -2020,7 +2040,7 @@ const Endstand = {
   /** Endplatzierung: aus den Platzierungsspielen (falls aktiv und angelegt), sonst aus der Vorrunde. */
   berechne() {
     const vr = vorrundenSpiele(), vrFertig = vr.length > 0 && vr.every(hatErgebnis);
-    if (S.einstellungen.playoffsAktiv && playoffSpiele().some(istPaar)) {
+    if (S.einstellungen.playoffsAktiv && playoffSpiele().some(istPaar) && !Playoff.vorlaeufig()) {
       Playoff.aufloesen();
       const soll = Playoff.soll(), pkt = Playoff.punkte(), punkteRegel = S.playoff.ohneSpiel !== 'geteilt';
       const raenge = [...new Set([...soll.erste.map(e => e.rang), ...soll.einzeln.map(e => e.rang)])].sort((a, b) => a - b);
@@ -2162,7 +2182,7 @@ const PDF = {
     if (mitErg && hatErgebnis(sp)) t += `   ${sp.toreA} : ${sp.toreB}`;
     return t;
   },
-  zusatz(sp) { return sp.phase === 'playoff' ? Playoff.zusatzText(sp) + (sportWeichtAb(sp) ? ` · ${sportName(sp.sportart)}` : '') : spielGruppenText(sp); },
+  zusatz(sp) { return sp.phase === 'playoff' ? (sp.art !== 'sonder' && !sp.klasseA ? Playoff.bezeichnung(sp) : Playoff.zusatzText(sp)) + (sportWeichtAb(sp) ? ` · ${sportName(sp.sportart)}` : '') : spielGruppenText(sp); },
   farbe(sp) { return sp.phase === 'playoff' ? this.BLAU_HELL : (this.GRUPPEN[gruppeIdx(spielGruppe(sp))] || this.GX); },
   spieleMitRunde(phase) { return S.spiele.filter(sp => sp.phase === phase && sp.slot !== null && sp.slot !== undefined && halleVon(sp.hallenId)); },
 
@@ -2244,26 +2264,34 @@ const PDF = {
 
   /** Hallenpläne: je Halle eine Seite. einzeln=true → je Halle eine eigene PDF-Datei. */
   hallenplaene(phase, hallenIds, einzeln) {
-    const spiele = this.spieleMitRunde(phase);
-    if (!spiele.length) throw new Error('Es gibt noch keinen Spielplan für die ' + this.phasenName(phase) + '.');
-    const n = Planer.anzahlRunden(phase), z = Planer.zeiten(n, phase);
+    // Vorrunden-Hallenpläne enthalten die geplante Endrunde gleich mit
+    const phasen = phase === 'vorrunde' && Playoff.geplant() && this.spieleMitRunde('playoff').length ? ['vorrunde', 'playoff'] : [phase];
+    const spiele = phasen.flatMap(p => this.spieleMitRunde(p));
+    if (!this.spieleMitRunde(phase).length) throw new Error('Es gibt noch keinen Spielplan für die ' + this.phasenName(phase) + '.');
+    const zeiten = Object.fromEntries(phasen.map(p => [p, Planer.zeiten(Planer.anzahlRunden(p), p)]));
+    const beide = phasen.length > 1;
     const hallen = S.hallen.filter(h => (!hallenIds || hallenIds.includes(h.id)) && spiele.some(sp => sp.hallenId === h.id));
     if (!hallen.length) throw new Error('In der gewählten Halle sind keine Spiele eingeplant.');
     const seite = (doc, h) => {
-      const titel = `${this.phasenName(phase)} – Hallenplan`;
+      const titel = beide ? 'Hallenplan (mit Endrunde)' : `${this.phasenName(phase)} – Hallenplan`;
       this.kopf(doc, titel);
       doc.setFont('helvetica', 'bold'); doc.setFontSize(26); doc.setTextColor(...this.BLAU);
       doc.text(h.name, 10, 36);
       doc.setFontSize(18); doc.setTextColor(60, 70, 85);
-      const liste = spiele.filter(sp => sp.hallenId === h.id).sort((a, b) => a.slot - b.slot);
+      const liste = spiele.filter(sp => sp.hallenId === h.id).sort((a, b) => phasen.indexOf(a.phase) - phasen.indexOf(b.phase) || a.slot - b.slot);
       // Platzierungsspiele: Sportart(en) der Spiele in dieser Halle, sonst die Sportart der Halle
       const sportKopf = phase === 'playoff' ? [...new Set(liste.map(sp => sportName(sp.sportart)))].join(' / ') : sportName(h.sportart);
       doc.text(sportKopf || sportName(h.sportart), doc.internal.pageSize.getWidth() - 10, 36, { align: 'right' });
       doc.setTextColor(0, 0, 0);
       const body = [];
-      let letzte = -1;
+      let letzte = -1, vorige = null;
       const station = istEinzelSport(h.sportart);
       liste.forEach(sp => {
+        const z = zeiten[sp.phase];
+        if (sp.phase !== vorige) {
+          letzte = -1; vorige = sp.phase;
+          if (beide && sp.phase === 'playoff') body.push([{ content: 'Endrunde / Platzierungsspiele', colSpan: 5, styles: { fillColor: this.BLAU, textColor: 255, halign: 'center', fontStyle: 'bold' } }]);
+        }
         z.pausen.filter(p => p.vorSlot > letzte && p.vorSlot <= sp.slot).forEach(p => body.push([{ content: `${minZuZeit(p.start)}–${minZuZeit(p.ende)}   ${p.name}`, colSpan: 5, styles: { fillColor: this.PAUSE, halign: 'center', fontStyle: 'bold' } }]));
         letzte = sp.slot;
         if (station) {
@@ -2287,8 +2315,8 @@ const PDF = {
       doc.autoTable({
         ...this.tabStil(15), startY: 42,
         styles: { ...this.tabStil(15).styles, cellPadding: 3.2 },
-        head: [station ? ['Beginn', 'Gruppe', 'Klasse', 'Zeit', 'Punkte'] : ['Beginn', phase === 'playoff' ? 'Spiel' : 'Gruppe', 'Mannschaft', 'Mannschaft', 'Ergebnis']],
-        body, columnStyles: { 0: { cellWidth: 24 }, 1: { cellWidth: phase === 'playoff' ? 52 : 32 }, 4: { cellWidth: 42 } },
+        head: [station ? ['Beginn', 'Gruppe', 'Klasse', 'Zeit', 'Punkte'] : ['Beginn', phase === 'playoff' ? 'Spiel' : beide ? 'Gruppe / Spiel' : 'Gruppe', 'Mannschaft', 'Mannschaft', 'Ergebnis']],
+        body, columnStyles: { 0: { cellWidth: 24 }, 1: { cellWidth: phase === 'playoff' || liste.some(sp => sp.phase === 'playoff') ? 52 : 32 }, 4: { cellWidth: 42 } },
         didDrawPage: d => { if (d.pageNumber > 1) this.kopf(doc, titel); }
       });
       doc.setFontSize(10); doc.setTextColor(80, 90, 105);
@@ -2320,7 +2348,8 @@ const PDF = {
     klassen.forEach(({ id, g }) => {
       const eigene = vr.filter(sp => sp.klasseA === id || sp.klasseB === id).sort((a, b) => a.slot - b.slot);
       const eigPo = po.filter(sp => sp.klasseA === id || sp.klasseB === id);
-      const hoehe = 16 + (eigene.length + eigPo.length) * 6.6;
+      const offenePo = po.length && Playoff.vorlaeufig() && !eigPo.length;
+      const hoehe = 16 + (eigene.length + eigPo.length + (offenePo ? 1 : 0)) * 6.6;
       if (y + hoehe > doc.internal.pageSize.getHeight() - 14) { doc.addPage(); this.kopf(doc, titel); y = 28; }
       doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.setTextColor(...this.BLAU);
       doc.text(`Klasse ${klasseName(id)}`, 10, y + 4);
@@ -2335,7 +2364,7 @@ const PDF = {
         ...this.tabStil(10.5), startY: y + 6, margin: { left: 10, right: 10, top: 26, bottom: 13 },
         styles: { ...this.tabStil(10.5).styles, cellPadding: 1.4 },
         head: [['Beginn', 'Halle', 'Sportart', 'Gegner', 'Hinweis']],
-        body: [...eigene.map(sp => zeile(sp, zv)), ...eigPo.map(sp => zeile(sp, zp))],
+        body: [...eigene.map(sp => zeile(sp, zv)), ...eigPo.map(sp => zeile(sp, zp)), ...(offenePo ? [[`ab ${minZuZeit(zp.slots[0].start)}`, '', '', 'je nach Platzierung', 'Endrunde']] : [])],
         didDrawPage: d => { if (d.pageNumber > 1 && d.cursor && d.cursor.y < 40) this.kopf(doc, titel); }
       });
       y = doc.lastAutoTable.finalY + 7;
@@ -2494,7 +2523,7 @@ const UI = {
     }
   },
   render() {
-    if (S.einstellungen.playoffsAktiv && playoffSpiele().some(istFolge)) Playoff.aufloesen();
+    if (Playoff.geplant()) Playoff.sync();
     $('#tabs').innerHTML = this.TABS.map(t => `<button class="tab" role="tab" data-tab="${esc(t.id)}" aria-selected="${esc(t.id === this.tab)}">
       <span class="nr">${t.nr}</span>${esc(t.titel)}${this.erledigt(t.id) ? ' <span class="ok" title="erledigt">✓</span>' : ''}</button>`).join('');
     const p = $('#panel');
@@ -3107,13 +3136,18 @@ UI.RENDER.spielplan = () => {
       ${UI.ansicht === 'raster' ? `<p class="klein" id="raster-hinweis">${UI.auswahl ? 'Ziel antippen: freies Feld = verschieben, anderes Spiel = tauschen. Erneut antippen = abbrechen.' : 'Verschieben: Spiel antippen, dann Zielfeld oder anderes Spiel (Tausch) antippen – mit der Maus auch per Ziehen. Die letzte Zeile ist eine freie Zusatzrunde.'}</p>
         ${rasterHTML('vorrunde')}` : UI.ansicht === 'halle' ? hallenListeHTML('vorrunde') : klassenMatrixHTML()}
     </div>
+    <div class="karte"><h2>Endrunde</h2>
+      <label class="check"><input type="checkbox" data-c="sp-endrunde" ${Playoff.geplant() ? 'checked' : ''}> Endrunde (Platzierungsspiele) einplanen</label>
+      <p class="klein">Solange die Vorrunde nicht vollständig eingetragen ist, stehen nur die Plätze im Plan (z. B. „1. Gruppe A – 1. Gruppe B“), danach automatisch die Klassen.
+        Paarungen, Zeiten, Pause und Sportarten stellst du in Schritt 7 ein.</p>
+      ${Playoff.geplant() ? rasterHTML('playoff') : ''}
+    </div>
     <div class="karte"><h2>PDF zum Aushängen</h2>
       <div class="zeile">
-        <button class="btn btn-primaer" data-a="pdf-gesamt" data-phase="vorrunde">Gesamtspielplan</button>
+        <button class="btn btn-primaer" data-a="pdf-gesamt" data-phase="${Playoff.geplant() ? 'alles' : 'vorrunde'}">Gesamtspielplan${Playoff.geplant() ? ' (mit Endrunde)' : ''}</button>
         <button class="btn" data-a="pdf-hallen" data-phase="vorrunde" data-modus="alle">Alle Hallen (eine PDF, je Halle eine Seite)</button>
         <button class="btn" data-a="pdf-hallen" data-phase="vorrunde" data-modus="einzeln">Jede Halle als eigene PDF</button>
         <button class="btn" data-a="pdf-laufzettel">Laufzettel je Klasse</button>
-        <button class="btn" data-a="pdf-gesamt" data-phase="alles">Gesamtablauf (Vorrunde + Platzierungsspiele)</button>
       </div>
       <div class="zeile"><select id="pdf-halle-vorrunde" aria-label="Halle wählen">${optionen(S.hallen.map(h => [h.id, `${h.name} (${sportName(h.sportart)})`]), '')}</select>
         <button class="btn" data-a="pdf-hallen" data-phase="vorrunde" data-modus="eine">PDF dieser Halle</button></div>
@@ -3283,6 +3317,13 @@ async function spieleTauschen(id1, id2) {
   if (a.phase === 'playoff') { a.sportAuto = false; b.sportAuto = false; }
   geaendert();
 }
+AENDERUNG['sp-endrunde'] = async el => {
+  if (playoffSpiele().length) await Verlauf.punkt('vor „Endrunde ein-/ausschalten“');
+  S.einstellungen.playoffsAktiv = el.checked;
+  const warn = el.checked ? Playoff.aktualisieren() : [];
+  geaendert();
+  if (warn.length) UI.meldung('Hinweis', `<ul>${warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>`);
+};
 AKTION['pdf-gesamt'] = el => pdfAktion(() => PDF.gesamtplan(el.dataset.phase));
 AKTION['pdf-hallen'] = el => pdfAktion(() => {
   const phase = el.dataset.phase, m = el.dataset.modus;
@@ -3504,7 +3545,7 @@ UI.RENDER.playoffs = () => {
   const paarung = g => {
     if (g.art === 'sonder') return `<input type="text" value="${esc(g.textA || '')}" data-c="po-text" data-seite="A" data-id="${esc(g.id)}" aria-label="Mannschaft 1" style="width:100%">
         <input type="text" value="${esc(g.textB || '')}" data-c="po-text" data-seite="B" data-id="${esc(g.id)}" aria-label="Mannschaft 2" style="width:100%;margin-top:.3rem">`;
-    if (g.art === 'einzeln') return `<small>${esc(g.labelA)}</small> <b>${esc(klasseName(g.klasseA))}</b><br>
+    if (g.art === 'einzeln') return `<small>${esc(g.labelA)}</small> <b>${g.klasseA ? esc(klasseName(g.klasseA)) : '<i class="klein">steht noch nicht fest</i>'}</b><br>
         <select data-c="po-gegner" data-id="${esc(g.id)}" aria-label="Gegner">${optionen([['', 'Gegner wählen …'], ...S.klassen.filter(k => k.id !== g.klasseA).map(k => [k.id, k.name])], g.klasseB || '')}</select>
         <input type="text" value="${esc(g.textB || '')}" data-c="po-textB" data-id="${esc(g.id)}" placeholder="oder freier Name" style="margin-top:.3rem;width:100%">`;
     const wer = k => (k ? esc(klasseName(k)) : '<i class="klein">steht noch nicht fest</i>');
@@ -3522,7 +3563,7 @@ UI.RENDER.playoffs = () => {
         <td><select data-c="po-sport" data-id="${esc(g.id)}" ${erg ? 'disabled title="Ergebnis eingetragen – Sportart fest"' : ''}>${optionen(spielSportarten().map(s => [s.id, s.name]), g.sportart)}</select></td>
         <td><select data-c="po-halle" data-id="${esc(g.id)}" aria-label="Halle">${halleVon(g.hallenId) ? '' : '<option value="">– Halle wählen –</option>'}${optionen(S.hallen.map(h => [h.id, h.sportart === g.sportart ? h.name : `${h.name} (Vorrunde: ${sportName(h.sportart)})`]), g.hallenId || '')}</select></td>
         <td><select data-c="po-runde" data-id="${esc(g.id)}">${optionen(rundenOpt, g.slot ?? '')}</select></td>
-        <td>${istFolge(g) && !(g.klasseA && g.klasseB) ? torFelder(g).replace(/<input /g, '<input disabled title="Teilnehmer stehen noch nicht fest" ') : torFelder(g)}
+        <td>${g.art !== 'sonder' && !(g.klasseA && (g.klasseB || g.textB)) && !hatErgebnis(g) ? torFelder(g).replace(/<input /g, '<input disabled title="Teilnehmer stehen noch nicht fest" ') : torFelder(g)}
           ${istPlatzierung(g) ? `<div data-sieger="${esc(g.id)}" ${unent ? '' : 'hidden'} style="margin-top:.4rem">
             <div class="hinweis warn" style="margin:0 0 .3rem">Unentschieden – Sieger festlegen:</div>
             <select data-c="po-sieger" data-id="${esc(g.id)}" aria-label="Sieger">${optionen([['', 'Sieger wählen …'], [g.klasseA, klasseName(g.klasseA)], [g.klasseB, klasseName(g.klasseB)]], g.sieger || '')}</select>
