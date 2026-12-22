@@ -3726,6 +3726,13 @@ UI.RENDER.urkunden = () => {
       </div>
     </div>
   </div>
+  <div class="karte"><h2>Blanko-Urkunden (Platz von Hand eintragen)</h2>
+    <p class="klein">Eine Urkunde je Klasse: Die Klasse ist schon eingetragen, für den Platz bleibt eine Linie frei („den ______. Platz erreicht.“). Geht auch schon vor dem Turnier, ohne Ergebnisse.</p>
+    <div class="zeile">
+      <button class="btn btn-primaer" data-a="urk-blanko" ${S.klassen.length ? '' : 'disabled'}>Blanko-Urkunden für alle Klassen (eine PDF)</button>
+      <span class="klein">${S.klassen.length ? `${S.klassen.length} Klassen` : 'Zuerst in Schritt 2 Klassen eingeben.'}</span>
+    </div>
+  </div>
   <div class="karte"><h2>Ausgabe</h2>
     ${es.vollstaendig ? '<div class="hinweis ok">Endplatzierung ist endgültig.</div>' : '<div class="hinweis warn">Die Endplatzierung ist noch vorläufig (offene Spiele oder unentschiedene Gleichstände).</div>'}
     <p class="klein">Grundlage: ${es.quelle === 'playoff' ? 'Platzierungsspiele' : 'Vorrunden-Tabelle'} · ${es.liste.length} Klassen.</p>
@@ -3863,6 +3870,14 @@ AKTION['urk-top'] = () => {
   urkundenAusgeben(Endstand.berechne().liste.filter(e => e.platz <= n), `Urkunden_Platz_1_bis_${n}`);
 };
 AKTION['urk-einzeln'] = () => { const id = $('#urk-klasse').value, e = Endstand.berechne().liste.find(x => x.klasseId === id); if (e) urkundenAusgeben([e], `Urkunde_${klasseName(id)}`); };
+/** Urkunden ohne Platzierung: Klasse vorausgefüllt, Platz wird in der Halle handschriftlich ergänzt. */
+function blankoEintraege() {
+  return [...S.klassen].sort((a, b) => sortNat(a.name, b.name)).map(k => ({
+    klasseId: k.id, platz: '______', platzText: '______. Platz',
+    gruppe: S.gruppen.find(g => g.klassenIds.includes(k.id))?.name || ''
+  }));
+}
+AKTION['urk-blanko'] = () => pdfAktion(() => PDF.urkunden(blankoEintraege(), 'Urkunden_blanko'));
 AKTION['urk-test'] = () => pdfAktion(() => PDF.urkunden([Urkunde.beispiel()], 'Urkunde_Probeseite'));
 
 /* ---------------- Einstellungen: Punkteschema, Tie-Break, Daten ---------------- */
