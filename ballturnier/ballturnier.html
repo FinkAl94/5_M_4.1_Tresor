@@ -4114,7 +4114,7 @@ AKTION['neues-turnier'] = async () => {
 /* ==========================================================================
    Turnier-Timer: läuft den Zeitplan ab (Vorrunde und geplante Endrunde) und
    pfeift zu jedem Spielbeginn (1× lang) und Spielende (3× kurz).
-   Planzeit = Uhrzeit − Verschiebung. Die Pfiffe werden im Voraus im Audiosystem
+   Gestartet wird per Knopf; Planzeit = Uhrzeit − Verschiebung seit dem Start. Die Pfiffe werden im Voraus im Audiosystem
    eingeplant, damit sie auch bei einem Fenster im Hintergrund pünktlich kommen.
    ========================================================================== */
 const Timer = {
@@ -4288,11 +4288,10 @@ const Timer = {
     const fmt = s => { s = Math.max(0, Math.ceil(s - .05)); const h = Math.floor(s / 3600); return (h ? h + ':' : '') + pad2(Math.floor(s / 60) % 60) + ':' + pad2(s % 60); };
     const laeuft = runden.find(r => p >= r.start && p < r.ende), naechste = runden.find(r => r.start > p);
     let zeit = '–', text = 'Kein Spielplan vorhanden', art = '';
-    if (laeuft) { zeit = fmt(laeuft.ende - p); text = `<b>${laeuft.name} läuft</b><br>Abpfiff ${minZuZeit(laeuft.ende / 60)}`; art = laeuft.ende - p <= 60 ? 't-knapp' : 't-spiel'; }
-    else if (naechste) { zeit = fmt(naechste.start - p); text = `<b>${naechste.name} beginnt</b><br>um ${minZuZeit(naechste.start / 60)}`; }
+    if (laeuft) { zeit = fmt(laeuft.ende - p); text = `<b>${laeuft.name} läuft</b><br>Abpfiff ${minZuZeit((laeuft.ende + this.z.versatz) / 60)}`; art = laeuft.ende - p <= 60 ? 't-knapp' : 't-spiel'; }
+    else if (naechste) { zeit = fmt(naechste.start - p); text = `<b>${naechste.name} beginnt</b><br>um ${minZuZeit((naechste.start + this.z.versatz) / 60)}`; }
     else if (runden.length) text = '<b>Alle Spiele beendet</b>';
-    const min = Math.round(this.z.versatz / 60);
-    if (this.z.pause !== null) text = '<b>⏸ Angehalten</b>'; else if (min && (laeuft || naechste)) text += ` · Plan ${min > 0 ? '+' : ''}${min} Min.`;
+    if (this.z.pause !== null) text = '<b>⏸ Angehalten</b>';
     const rest = laeuft ? laeuft.ende - p : naechste ? naechste.start - p : null;
     this.musik(laeuft ? 'spiel' : 'pause', rest !== null && rest <= 60 ? rest : null);
     const stumm = this.z.ton && (this.audio?.state !== 'running' || this.musikBlockiert);
@@ -4334,7 +4333,7 @@ const Timer = {
     const r = await UI.dialog({
       titel: 'Zur nächsten Runde springen',
       html: `<label class="feld"><span>Runde</span><select name="runde" class="breit">
-          ${runden.slice(ab).map((x, i) => `<option value="${ab + i}">${esc(x.name)} (laut Plan ${minZuZeit(x.start / 60)})</option>`).join('')}</select></label>
+          ${runden.slice(ab).map((x, i) => `<option value="${ab + i}">${esc(x.name)}</option>`).join('')}</select></label>
         <p class="klein">Alle folgenden Zeiten und Pfiffe verschieben sich mit. Bei „In 1 Minute“ läuft vorher noch die Audiodatei für die Pause.</p>`,
       knoepfe: [{ text: 'Abbrechen', wert: false }, { text: 'In 1 Minute anpfeifen', wert: 60 }, { text: 'Jetzt anpfeifen', wert: 'jetzt', klasse: 'btn-primaer' }],
       lesen: root => +$('[name=runde]', root).value
@@ -4351,9 +4350,9 @@ const Timer = {
     const antwort = UI.dialog({
       titel: 'Turnier-Timer',
       html: `<p class="klein">Pfiff zu jedem Spielbeginn (1× lang) und Spielende (3× kurz). Lautsprecher einschalten, Fenster geöffnet lassen und den Laptop nicht zuklappen.</p>
-        <label class="feld"><span>${an ? 'Neu starten' : 'Starten'}</span><select name="start" class="breit">
-          <option value="uhr">nach Uhrzeit (Zeiten wie im Spielplan)</option>
-          ${runden.map((x, i) => `<option value="${i}">jetzt sofort mit ${esc(x.name)} (laut Plan ${minZuZeit(x.start / 60)})</option>`).join('')}</select></label>
+        <label class="feld"><span>${an ? 'Neu starten mit' : 'Start mit'}</span><select name="start" class="breit">
+          ${runden.map((x, k) => `<option value="${k}" ${k === (an ? vor : 0) ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+        <p class="klein">Mit dem Start wird sofort angepfiffen. Spieldauer und Pausen kommen aus dem Spielplan, die Uhrzeit dort spielt keine Rolle.</p>
         ${an ? `<p class="klein">Verspätung oder Vorsprung ausgleichen: „Plan 1 Min. später“ verschiebt alle folgenden Pfiffe.</p>` : ''}
         <label class="check"><input type="checkbox" name="ton" ${this.z.ton ? 'checked' : ''}> Mit Ton</label>
         <h3>Audio in der letzten Minute</h3>
@@ -4403,7 +4402,7 @@ const Timer = {
     if (r.wert === 'frueher') this.verschieben(-60);
     if (r.wert === 'spaeter') this.verschieben(60);
     if (r.wert === 'aus') { this.abbrechen(); this.z.an = false; this.speichern(); this.wake?.release?.(); this.tick(); }
-    if (r.wert === 'start') this.starten(d.start === 'uhr' ? 0 : this.jetzt() - runden[+d.start].start);
+    if (r.wert === 'start') this.starten(this.jetzt() - runden[+d.start].start);
   }
 };
 
