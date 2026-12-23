@@ -35,7 +35,7 @@ Alles lässt sich je Turnier ändern.
 
 ## Turnier-Timer
 
-„⏱ Timer“ oben rechts startet die Uhr zum Spielplan (nach Uhrzeit oder sofort ab einer gewählten Runde). Sie steht oben rechts auf jedem Reiter. Ein Klick darauf zeigt sie groß (mit „Vollbild“ oder „In eigenem Fenster“ für den Beamer, während du am Laptop weiterarbeitest). Die Uhr und pfeift zu jedem Spielbeginn (1× lang) und Spielende (3× kurz). Anhalten mit ⏸, unter ⚙ den Plan um 1 Minute verschieben oder den Timer beenden. Unter „⏱ Timer“ lässt sich eine Tondatei (z. B. MP3) hinterlegen, die in der letzten Minute jedes Spiels und jeder Pause bis zum Pfiff läuft; sie bleibt nur in diesem Browser. Vorher „Testpfiff“ und „Anhören“ prüfen. Das Fenster offen lassen und den Laptop nicht zuklappen. Nach dem Neuladen einmal klicken, damit der Ton wieder geht.
+„⏱ Timer“ oben rechts startet die Uhr zum Spielplan (nach Uhrzeit oder sofort ab einer gewählten Runde). Sie steht oben rechts auf jedem Reiter. Ein Klick darauf zeigt sie groß (mit „Vollbild“ oder „In eigenem Fenster“ für den Beamer, während du am Laptop weiterarbeitest). Die Uhr und pfeift zu jedem Spielbeginn (1× lang) und Spielende (3× kurz). Anhalten mit ⏸, unter ⚙ den Plan um 1 Minute verschieben oder den Timer beenden. Unter „⏱ Timer“ lässt sich eine Tondatei (z. B. MP3) hinterlegen, die in der letzten Minute jedes Spiels und jeder Pause bis zum Pfiff läuft (nur einmal; ist sie kürzer als 1 Minute, folgt danach Stille); sie bleibt nur in diesem Browser. Vorher „Testpfiff“ und „Anhören“ prüfen. Das Fenster offen lassen und den Laptop nicht zuklappen. Nach dem Neuladen einmal klicken, damit der Ton wieder geht.
 
 ## Speichern und Backup – wichtig
 

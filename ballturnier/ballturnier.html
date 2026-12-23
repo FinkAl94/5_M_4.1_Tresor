@@ -4114,7 +4114,6 @@ const Timer = {
     if (this.player) URL.revokeObjectURL(this.player.src);
     this.musikDatei = m;
     this.player = m ? new Audio(URL.createObjectURL(m.blob)) : null;
-    if (this.player) this.player.loop = true;   // kurze Stücke wiederholen sich
   },
   async musikWaehlen(datei) {
     if (!datei) return false;
@@ -4135,7 +4134,11 @@ const Timer = {
     if (!a || this.vorschau) return;
     if (rest === null || !this.z.ton || this.z.pause !== null) { if (!a.paused) a.pause(); this.musikBlockiert = false; return; }
     if (!a.paused || this.musikStartet) return;
-    if (a.duration > 0 && isFinite(a.duration)) a.currentTime = Math.max(0, 60 - rest) % a.duration;
+    if (a.duration > 0 && isFinite(a.duration)) {
+      const pos = Math.max(0, 60 - rest);
+      if (pos >= a.duration - .5) return;   // kurze Datei ist schon durchgelaufen: nur einmal abspielen
+      a.currentTime = pos;
+    }
     this.musikStartet = true;
     a.play().then(() => { this.musikBlockiert = false; }, () => { this.musikBlockiert = true; }).finally(() => { this.musikStartet = false; });
   },
