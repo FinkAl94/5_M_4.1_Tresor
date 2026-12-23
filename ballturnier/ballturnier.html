@@ -4102,45 +4102,54 @@ const Timer = {
   wake: null,
   jetzt() { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000; },
   planJetzt() { return this.z.pause ?? this.jetzt() - this.z.versatz; },
-  musikDatei: null,     // { name, blob } – nur in diesem Browser (IndexedDB), nicht im Backup
-  player: null,
-  vorschau: false,      // „Anhören“ im Dialog
+  // Zwei Tondateien: 'spiel' = letzte Spielminute, 'pause' = letzte Pausenminute. Nur in diesem Browser (IndexedDB), nicht im Backup.
+  musiken: { spiel: null, pause: null },   // je { name, blob, player }
+  vorschau: null,       // Art, die im Dialog gerade angehört wird
   musikBlockiert: false,
   async musikLaden() {
-    try { const m = await IDB.lesen('timermusik'); if (m?.blob) this.musikSetzen(m); } catch (e) { /* ohne Musik weiter */ }
+    try {
+      const alt = await IDB.lesen('timermusik');   // früherer Stand mit nur einer Datei: gilt für beide
+      for (const art of ['spiel', 'pause']) {
+        const m = (await IDB.lesen('timermusik-' + art)) || alt;
+        if (m?.blob) { this.musikSetzen(art, m); await IDB.setzen('timermusik-' + art, { name: m.name, blob: m.blob }); }
+      }
+      if (alt) await IDB.setzen('timermusik', null);
+    } catch (e) { /* ohne Musik weiter */ }
   },
-  musikSetzen(m) {
+  musikSetzen(art, m) {
     this.musikStopp();
-    if (this.player) URL.revokeObjectURL(this.player.src);
-    this.musikDatei = m;
-    this.player = m ? new Audio(URL.createObjectURL(m.blob)) : null;
+    if (this.musiken[art]) URL.revokeObjectURL(this.musiken[art].player.src);
+    this.musiken[art] = m ? { name: m.name, blob: m.blob, player: new Audio(URL.createObjectURL(m.blob)) } : null;
   },
-  async musikWaehlen(datei) {
-    if (!datei) return false;
-    if (datei.size > 30 * 1024 * 1024 || !new Audio().canPlayType(datei.type)) { UI.toast('Bitte eine Tondatei wählen (z. B. MP3, höchstens 30 MB).', 'fehler', 5000); return false; }
+  async musikWaehlen(art, datei) {
+    if (!datei) return;
+    if (datei.size > 30 * 1024 * 1024 || !new Audio().canPlayType(datei.type)) { UI.toast('Bitte eine Tondatei wählen (z. B. MP3, höchstens 30 MB).', 'fehler', 5000); return; }
     const m = { name: datei.name, blob: datei };
-    this.musikSetzen(m);
-    try { await IDB.setzen('timermusik', m); } catch (e) { UI.toast('Die Musik bleibt nur bis zum Schließen der App geladen.', 'fehler', 6000); }
-    return true;
+    this.musikSetzen(art, m);
+    try { await IDB.setzen('timermusik-' + art, m); } catch (e) { UI.toast('Die Datei bleibt nur bis zum Schließen der App geladen.', 'fehler', 6000); }
   },
-  async musikEntfernen() {
-    this.musikSetzen(null);
-    try { await IDB.setzen('timermusik', null); } catch (e) { /* egal */ }
+  async musikEntfernen(art) {
+    this.musikSetzen(art, null);
+    try { await IDB.setzen('timermusik-' + art, null); } catch (e) { /* egal */ }
   },
-  musikStopp() { this.vorschau = false; if (this.player && !this.player.paused) this.player.pause(); },
-  /** rest = Sekunden bis zum nächsten Pfiff, sofern in der letzten Minute; sonst null. */
-  musik(rest) {
-    const a = this.player;
-    if (!a || this.vorschau) return;
-    if (rest === null || !this.z.ton || this.z.pause !== null) { if (!a.paused) a.pause(); this.musikBlockiert = false; return; }
-    if (!a.paused || this.musikStartet) return;
-    if (a.duration > 0 && isFinite(a.duration)) {
+  musikStopp() {
+    this.vorschau = null;
+    Object.values(this.musiken).forEach(m => { if (m && !m.player.paused) m.player.pause(); });
+  },
+  /** art = 'spiel' | 'pause', rest = Sekunden bis zum Pfiff (nur in der letzten Minute, sonst null). */
+  musik(art, rest) {
+    if (this.vorschau) return;
+    const aktiv = rest !== null && this.z.ton && this.z.pause === null ? this.musiken[art]?.player : null;
+    Object.values(this.musiken).forEach(m => { if (m && m.player !== aktiv && !m.player.paused) m.player.pause(); });
+    if (!aktiv) { this.musikBlockiert = false; return; }
+    if (!aktiv.paused || this.musikStartet) return;
+    if (aktiv.duration > 0 && isFinite(aktiv.duration)) {
       const pos = Math.max(0, 60 - rest);
-      if (pos >= a.duration - .5) return;   // kurze Datei ist schon durchgelaufen: nur einmal abspielen
-      a.currentTime = pos;
+      if (pos >= aktiv.duration - .5) return;   // kurze Datei ist schon durchgelaufen: nur einmal abspielen
+      aktiv.currentTime = pos;
     }
     this.musikStartet = true;
-    a.play().then(() => { this.musikBlockiert = false; }, () => { this.musikBlockiert = true; }).finally(() => { this.musikStartet = false; });
+    aktiv.play().then(() => { this.musikBlockiert = false; }, () => { this.musikBlockiert = true; }).finally(() => { this.musikStartet = false; });
   },
   anzeige: null,        // zuletzt angezeigter Stand { zeit, text, art }
   fenster: null,        // eigenes Fenster (z. B. für den Beamer)
@@ -4248,7 +4257,7 @@ const Timer = {
   },
   tick() {
     const box = $('#timer-box'), uhr = $('#sperre .sperr-uhr');
-    if (!this.z.an) { this.musik(null); if (!box.hidden) { box.hidden = true; $('.kopf').classList.remove('mit-timer'); this.hoehe(); } if (uhr) uhr.textContent = ''; this.anzeige = null; this.spiegeln(); return; }
+    if (!this.z.an) { this.musik(null, null); if (!box.hidden) { box.hidden = true; $('.kopf').classList.remove('mit-timer'); this.hoehe(); } if (uhr) uhr.textContent = ''; this.anzeige = null; this.spiegeln(); return; }
     const runden = this.runden(), p = this.planJetzt();
     this.einplanen(runden, p);
     const fmt = s => { s = Math.max(0, Math.ceil(s - .05)); const h = Math.floor(s / 3600); return (h ? h + ':' : '') + pad2(Math.floor(s / 60) % 60) + ':' + pad2(s % 60); };
@@ -4260,7 +4269,7 @@ const Timer = {
     const min = Math.round(this.z.versatz / 60);
     if (this.z.pause !== null) text = '<b>⏸ Angehalten</b>'; else if (min && (laeuft || naechste)) text += ` · Plan ${min > 0 ? '+' : ''}${min} Min.`;
     const rest = laeuft ? laeuft.ende - p : naechste ? naechste.start - p : null;
-    this.musik(rest !== null && rest <= 60 ? rest : null);
+    this.musik(laeuft ? 'spiel' : 'pause', rest !== null && rest <= 60 ? rest : null);
     const stumm = this.z.ton && (this.audio?.state !== 'running' || this.musikBlockiert);
     const html = `<span class="zeit">${zeit}</span><span class="text">${text}</span>
       ${stumm ? '<button type="button" data-timer="ton">🔇 Ton aktivieren</button>' : ''}
@@ -4305,31 +4314,42 @@ const Timer = {
           ${runden.map((x, i) => `<option value="${i}">jetzt sofort mit ${esc(x.name)} (laut Plan ${minZuZeit(x.start / 60)})</option>`).join('')}</select></label>
         ${an ? `<p class="klein">Verspätung oder Vorsprung ausgleichen: „Plan 1 Min. später“ verschiebt alle folgenden Pfiffe.</p>` : ''}
         <label class="check"><input type="checkbox" name="ton" ${this.z.ton ? 'checked' : ''}> Mit Ton</label>
-        <h3>Musik in der letzten Minute</h3>
-        <p class="klein">Läuft in der letzten Minute jedes Spiels und jeder Pause, bis zum Pfiff. Die Datei bleibt nur in diesem Browser (nicht im Backup).</p>
-        <div class="zeile"><label class="btn btn-klein">Tondatei wählen<input type="file" name="musik" accept="audio/*" hidden></label>
-          <button type="button" class="btn btn-klein" data-m="hoeren">▶ Anhören</button>
-          <button type="button" class="btn btn-klein btn-gefahr" data-m="weg">Entfernen</button></div>
-        <div class="klein" data-m="name"></div>`,
+        <h3>Audio in der letzten Minute</h3>
+        <p class="klein">Startet 1 Minute vor dem Pfiff und endet spätestens mit dem Pfiff. Die Dateien bleiben nur in diesem Browser (nicht im Backup).</p>
+        ${[['spiel', 'Letzte Minute der Spielzeit'], ['pause', 'Letzte Minute der Pause']].map(([art, titel]) => `<div data-art="${art}" style="margin-bottom:.6rem"><b>${titel}</b>
+          <div class="zeile"><label class="btn btn-klein">Tondatei wählen<input type="file" accept="audio/*" hidden></label>
+            <button type="button" class="btn btn-klein" data-m="hoeren">▶ Anhören</button>
+            <button type="button" class="btn btn-klein btn-gefahr" data-m="weg">Entfernen</button></div>
+          <div class="klein" data-name></div></div>`).join('')}`,
       knoepfe: [{ text: 'Schließen', wert: false }, { text: 'Testpfiff', wert: 'test' },
         ...(an ? [{ text: 'Plan 1 Min. früher', wert: 'frueher' }, { text: 'Plan 1 Min. später', wert: 'spaeter' }, { text: 'Timer beenden', wert: 'aus', klasse: 'btn-gefahr' }] : []),
         { text: an ? 'Neu starten' : 'Timer starten', wert: 'start', klasse: 'btn-primaer' }],
       lesen: root => ({ start: $('[name=start]', root).value, ton: $('[name=ton]', root).checked })
     });
     const fenster = $('#modal-root').lastElementChild;
-    const zeigen = () => {
-      $('[data-m=name]', fenster).textContent = this.musikDatei ? `Hinterlegt: ${this.musikDatei.name}` : 'Keine Tondatei hinterlegt.';
-      $$('button[data-m]', fenster).forEach(b => { b.disabled = !this.musikDatei; });
-      $('[data-m=hoeren]', fenster).textContent = this.vorschau ? '⏹ Stopp' : '▶ Anhören';
-    };
-    $('[name=musik]', fenster).addEventListener('change', async e => { await this.musikWaehlen(e.target.files[0]); e.target.value = ''; zeigen(); });
+    const zeigen = () => $$('[data-art]', fenster).forEach(z => {
+      const art = z.dataset.art, m = this.musiken[art];
+      $('[data-name]', z).textContent = m ? `Hinterlegt: ${m.name}` : 'Keine Tondatei hinterlegt.';
+      $$('button[data-m]', z).forEach(b => { b.disabled = !m; });
+      $('[data-m=hoeren]', z).textContent = this.vorschau === art ? '⏹ Stopp' : '▶ Anhören';
+    });
+    fenster.addEventListener('change', async e => {
+      const art = e.target.closest('[data-art]')?.dataset.art;
+      if (!art || e.target.type !== 'file') return;
+      await this.musikWaehlen(art, e.target.files[0]); e.target.value = ''; zeigen();
+    });
     fenster.addEventListener('click', async e => {
       const m = e.target.closest('button[data-m]')?.dataset.m;
-      if (m === 'weg') await this.musikEntfernen();
-      else if (m === 'hoeren') {
-        if (this.vorschau) this.musikStopp();
-        else { this.vorschau = true; this.player.currentTime = 0; this.player.play().catch(() => { this.vorschau = false; UI.toast('Diese Datei lässt sich nicht abspielen.', 'fehler'); zeigen(); }); }
-      } else return;
+      if (!m) return;
+      const art = e.target.closest('[data-art]').dataset.art, lief = this.vorschau === art;
+      this.musikStopp();
+      if (m === 'weg') await this.musikEntfernen(art);
+      else if (!lief) {
+        const a = this.musiken[art].player;
+        this.vorschau = art; a.currentTime = 0;
+        a.onended = () => { this.vorschau = null; zeigen(); };
+        a.play().catch(() => { this.vorschau = null; UI.toast('Diese Datei lässt sich nicht abspielen.', 'fehler'); zeigen(); });
+      }
       zeigen();
     });
     zeigen();
