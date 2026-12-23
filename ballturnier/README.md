@@ -33,6 +33,10 @@ Alles lässt sich je Turnier ändern.
 
 **⚙ Punkteschema & Daten**: Punkteschema je Sportart (Parameter oder eigene Formel), Reihenfolge bei Gleichstand, Backup und „Neues Turnier“.
 
+## Turnier-Timer
+
+„⏱ Timer“ oben rechts startet die Uhr zum Spielplan (nach Uhrzeit oder sofort ab einer gewählten Runde). Sie steht oben rechts auf jedem Reiter. Ein Klick darauf zeigt sie groß (mit „Vollbild“ oder „In eigenem Fenster“ für den Beamer, während du am Laptop weiterarbeitest). Die Uhr und pfeift zu jedem Spielbeginn (1× lang) und Spielende (3× kurz). Anhalten mit ⏸, unter ⚙ den Plan um 1 Minute verschieben oder den Timer beenden. Vorher „Testpfiff“ prüfen. Das Fenster offen lassen und den Laptop nicht zuklappen. Nach dem Neuladen einmal klicken, damit der Ton wieder geht.
+
 ## Speichern und Backup – wichtig
 
 - **Automatisch**: Nach jeder Änderung wird ein Zwischenstand im Browser gespeichert. Er bleibt nur in diesem Browser auf diesem Gerät.

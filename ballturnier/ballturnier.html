@@ -237,6 +237,25 @@ tr.gleichstand td { background: var(--gelb-100); }
 #sperre .btn { width: 100%; }
 #sperre .meldung { min-height: 1.4em; color: #b00020; margin: .6rem 0; }
 body.gesperrt > *:not(#sperre) { visibility: hidden !important; }
+.kopf.mit-timer { padding-right: 19rem; min-height: 4.6rem; }
+.kopf.mit-timer .btn { padding: .3rem .55rem; min-height: 0; font-size: .82rem; }
+.timer-box { position: absolute; right: .6rem; top: 50%; transform: translateY(-50%); cursor: pointer; }
+@media (max-width: 800px) { .kopf.mit-timer { padding-right: 1rem; } .timer-box { position: static; transform: none; margin-left: auto; } }
+#timer-gross { position: fixed; inset: 0; z-index: 9000; background: var(--blau-900); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2vh; text-align: center; padding: 16px; }
+#timer-gross.t-spiel { background: #14532d; }
+#timer-gross.t-knapp { background: #7a4a00; }
+#timer-gross .zeit { font-size: min(30vw, 55vh); font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
+#timer-gross .text { font-size: min(5vw, 8vh); line-height: 1.3; }
+#timer-gross .leiste { position: absolute; top: 12px; right: 12px; display: flex; gap: .5rem; }
+.timer-box { display: flex; align-items: center; gap: .6rem; background: #fff; color: var(--blau-900); border-radius: 10px; padding: .25rem .5rem .25rem .8rem; }
+.timer-box[hidden] { display: none; }
+.timer-box .zeit { font-size: 1.9rem; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.timer-box .text { font-size: .8rem; line-height: 1.25; max-width: 15rem; }
+.timer-box button { border: 1px solid currentColor; background: transparent; color: inherit; border-radius: 6px; padding: .3rem .55rem; cursor: pointer; }
+.timer-box.t-spiel { background: #d9f2df; }
+.timer-box.t-knapp { background: #ffe3a3; }
+#sperre .sperr-uhr { font-size: 1.6rem; font-weight: 800; margin-bottom: .8rem; }
+#sperre .sperr-uhr:empty { display: none; }
 </style>
 </head>
 <body>
@@ -258,10 +277,12 @@ body.gesperrt > *:not(#sperre) { visibility: hidden !important; }
     <button class="btn btn-hell" data-global="backup-speichern" title="Kompletten Turnierstand als .json-Datei herunterladen">Backup speichern</button>
     <button class="btn btn-hell" data-global="backup-laden" title="Turnierstand aus einer .json-Datei wiederherstellen">Backup laden</button>
     <button class="btn btn-hell" data-global="autobackup" id="knopf-autobackup" title="Automatisch in eine gewählte Datei sichern (Edge/Chrome)">Auto-Backup</button>
+    <button class="btn btn-hell" data-global="timer" title="Zeitplan mitlaufen lassen, mit Pfiff zu Spielbeginn und Spielende">⏱ Timer</button>
     <button class="btn btn-hell" data-global="sperren" title="Bildschirm mit einem 4-stelligen Code sperren">🔒 Sperren</button>
     <button class="btn btn-hell" data-global="verlauf" title="Frühere Stände ansehen und wiederherstellen (Rückgängig)">↶ Frühere Stände</button>
     <input type="file" id="backup-datei" accept=".json,application/json" hidden>
   </div>
+  <div id="timer-box" class="timer-box" hidden title="Antippen: groß anzeigen"></div>
 </header>
 <nav id="tabs" class="tabs" aria-label="Schritte"></nav>
 <main id="panel" class="panel"></main>
@@ -2638,6 +2659,7 @@ function ereignisseEinrichten() {
       if (g.dataset.global === 'verlauf') Verlauf.zeigen();
       if (g.dataset.global === 'autobackup') AutoBackup.dialog();
       if (g.dataset.global === 'sperren') Sperre.sperren();
+      if (g.dataset.global === 'timer') Timer.dialog();
     }
   });
   $('#backup-datei').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) Backup.laden(f); });
@@ -4067,6 +4089,195 @@ AKTION['neues-turnier'] = async () => {
    11  START
    ========================================================================== */
 /* ==========================================================================
+   Turnier-Timer: läuft den Zeitplan ab (Vorrunde und geplante Endrunde) und
+   pfeift zu jedem Spielbeginn (1× lang) und Spielende (3× kurz).
+   Planzeit = Uhrzeit − Verschiebung. Die Pfiffe werden im Voraus im Audiosystem
+   eingeplant, damit sie auch bei einem Fenster im Hintergrund pünktlich kommen.
+   ========================================================================== */
+const Timer = {
+  KEY: 'ballturnier.timer',
+  z: { an: false, versatz: 0, pause: null, ton: true },
+  audio: null,
+  geplant: new Map(),   // Ereignis → Klangknoten
+  wake: null,
+  jetzt() { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000; },
+  planJetzt() { return this.z.pause ?? this.jetzt() - this.z.versatz; },
+  anzeige: null,        // zuletzt angezeigter Stand { zeit, text, art }
+  fenster: null,        // eigenes Fenster (z. B. für den Beamer)
+  /** Große Anzeige über der App; Esc oder ✕ schließt. */
+  gross() {
+    if ($('#timer-gross')) return;
+    const el = document.createElement('div');
+    el.id = 'timer-gross';
+    el.innerHTML = `<div class="leiste"><button type="button" class="btn btn-hell" data-g="vollbild">Vollbild</button>
+      <button type="button" class="btn btn-hell" data-g="fenster">In eigenem Fenster</button>
+      <button type="button" class="btn btn-hell" data-g="zu" aria-label="Schließen">✕ Schließen</button></div>
+      <div class="zeit"></div><div class="text"></div>`;
+    const zu = () => { el.remove(); document.removeEventListener('keydown', taste); if (document.fullscreenElement) document.exitFullscreen(); };
+    const taste = e => { if (e.key === 'Escape' && !$('#sperre')) zu(); };
+    el.addEventListener('click', e => {
+      const g = e.target.closest('[data-g]')?.dataset.g;
+      if (g === 'zu') zu();
+      if (g === 'vollbild') { if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen?.(); }
+      if (g === 'fenster') { if (this.eigenesFenster()) zu(); }
+    });
+    document.addEventListener('keydown', taste);
+    document.body.appendChild(el);
+    this.html = null; this.tick();
+  },
+  /** Zweites Fenster, das von diesem mitgeführt wird (Ton kommt weiter aus dem Hauptfenster). */
+  eigenesFenster() {
+    const w = window.open('', 'ballturnier-timer', 'width=900,height=600');
+    if (!w) { UI.toast('Der Browser hat das Fenster blockiert. Bitte Pop-ups für diese Seite erlauben.', 'fehler', 6000); return false; }
+    w.document.title = 'Turnier-Timer';
+    w.document.head.innerHTML = `<title>Turnier-Timer</title><style>body{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2vh;text-align:center;background:#0f2c57;color:#fff;font-family:system-ui,Segoe UI,sans-serif;cursor:pointer}
+      body.t-spiel{background:#14532d}body.t-knapp{background:#7a4a00}.zeit{font-size:min(30vw,55vh);font-weight:800;font-variant-numeric:tabular-nums;line-height:1}.text{font-size:min(5vw,8vh);line-height:1.3}.tipp{position:fixed;bottom:8px;font-size:.8rem;opacity:.6}</style>`;
+    w.document.body.innerHTML = '<div class="zeit"></div><div class="text"></div><div class="tipp">Fenster auf den Beamer ziehen · Klick: Vollbild · Hauptfenster offen lassen</div>';
+    w.document.body.onclick = () => { if (w.document.fullscreenElement) w.document.exitFullscreen(); else w.document.documentElement.requestFullscreen?.(); };
+    this.fenster = w; this.tick();
+    return true;
+  },
+  /** Große Anzeige und eigenes Fenster nachführen. */
+  spiegeln() {
+    const a = this.anzeige || { zeit: '–', text: '<b>Timer beendet</b>', art: '' };
+    const setze = (doc, wurzel) => {
+      const z = wurzel.querySelector('.zeit'), t = wurzel.querySelector('.text');
+      if (z.textContent !== a.zeit) z.textContent = a.zeit;
+      if (t.dataset.stand !== a.text) { t.dataset.stand = a.text; t.innerHTML = a.text; }
+    };
+    const g = $('#timer-gross');
+    if (g) { setze(document, g); g.className = a.art; }
+    if (this.fenster && !this.fenster.closed) { try { setze(this.fenster.document, this.fenster.document.body); this.fenster.document.body.className = a.art; } catch (e) { this.fenster = null; } }
+  },
+  speichern() { try { localStorage.setItem(this.KEY, JSON.stringify(this.z)); } catch (e) { /* egal */ } },
+  runden() {
+    const out = [];
+    for (const phase of Playoff.geplant() ? ['vorrunde', 'playoff'] : ['vorrunde']) {
+      const n = Planer.anzahlRunden(phase);
+      if (!n) continue;
+      Planer.zeiten(n, phase).slots.forEach((s, i) => out.push({ name: phase === 'playoff' ? (n > 1 ? `Endrunde ${i + 1}` : 'Endrunde') : `Runde ${i + 1}`, start: s.start * 60, ende: s.ende * 60 }));
+    }
+    return out.sort((a, b) => a.start - b.start);
+  },
+  init() {
+    try { Object.assign(this.z, JSON.parse(localStorage.getItem(this.KEY)) || {}); } catch (e) { /* egal */ }
+    setInterval(() => this.tick(), 250);
+    // Nach dem Neuladen erlaubt der Browser Ton erst nach einem Klick
+    document.addEventListener('pointerdown', () => { if (this.z.an) this.tonBereit(); }, true);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && this.z.an) this.wachHalten(); });
+    $('#timer-box').addEventListener('click', e => {
+      const b = e.target.closest('[data-timer]');
+      if (!b) return this.gross();
+      if (b.dataset.timer === 'pause') this.pauseUmschalten(); else if (b.dataset.timer === 'ton') this.tonBereit(); else this.dialog();
+    });
+    this.tick();
+  },
+  tonBereit() {
+    try { this.audio = this.audio || new (window.AudioContext || window.webkitAudioContext)(); if (this.audio.state !== 'running') this.audio.resume(); } catch (e) { /* kein Ton möglich */ }
+  },
+  async wachHalten() { try { this.wake = await navigator.wakeLock?.request('screen'); } catch (e) { /* egal */ } },
+  /** Trillerpfeife ab Audio-Zeitpunkt t; gibt die Klangknoten zum Abbrechen zurück. */
+  pfiff(art, t) {
+    const a = this.audio, knoten = [];
+    const einer = (von, dauer) => {
+      const o = a.createOscillator(), lfo = a.createOscillator(), hub = a.createGain(), laut = a.createGain();
+      o.type = 'square'; o.frequency.value = 2600; lfo.frequency.value = 32; hub.gain.value = 180;
+      lfo.connect(hub); hub.connect(o.frequency); o.connect(laut); laut.connect(a.destination);
+      laut.gain.setValueAtTime(0, von); laut.gain.linearRampToValueAtTime(.5, von + .02);
+      laut.gain.setValueAtTime(.5, von + dauer - .05); laut.gain.linearRampToValueAtTime(0, von + dauer);
+      [o, lfo].forEach(x => { x.start(von); x.stop(von + dauer); knoten.push(x); });
+    };
+    if (art === 'start') einer(t, 1.4); else [0, .55, 1.1].forEach((v, i) => einer(t + v, i === 2 ? .9 : .4));
+    return knoten;
+  },
+  abbrechen() {
+    this.geplant.forEach(k => k.forEach(o => { try { o.stop(); o.disconnect(); } catch (e) { /* schon beendet */ } }));
+    this.geplant.clear();
+  },
+  /** Pfiffe der nächsten 90 Sekunden einplanen. */
+  einplanen(runden, p) {
+    if (!this.z.ton || this.z.pause !== null || this.audio?.state !== 'running') return;
+    const enden = new Set(runden.map(r => r.ende));
+    runden.flatMap(r => [['start', r.start], ['ende', r.ende]]).forEach(([art, t]) => {
+      const in_ = t - p, key = `${art}|${t + this.z.versatz}`;
+      if (in_ < -1.5 || in_ > 90 || this.geplant.has(key)) return;
+      const nach = art === 'start' && enden.has(t) ? 2.4 : 0;   // erst Abpfiff, dann Anpfiff
+      this.geplant.set(key, this.pfiff(art, this.audio.currentTime + Math.max(0, in_) + nach + .03));
+    });
+  },
+  tick() {
+    const box = $('#timer-box'), uhr = $('#sperre .sperr-uhr');
+    if (!this.z.an) { if (!box.hidden) { box.hidden = true; $('.kopf').classList.remove('mit-timer'); this.hoehe(); } if (uhr) uhr.textContent = ''; this.anzeige = null; this.spiegeln(); return; }
+    const runden = this.runden(), p = this.planJetzt();
+    this.einplanen(runden, p);
+    const fmt = s => { s = Math.max(0, Math.ceil(s - .05)); const h = Math.floor(s / 3600); return (h ? h + ':' : '') + pad2(Math.floor(s / 60) % 60) + ':' + pad2(s % 60); };
+    const laeuft = runden.find(r => p >= r.start && p < r.ende), naechste = runden.find(r => r.start > p);
+    let zeit = '–', text = 'Kein Spielplan vorhanden', art = '';
+    if (laeuft) { zeit = fmt(laeuft.ende - p); text = `<b>${laeuft.name} läuft</b><br>Abpfiff ${minZuZeit(laeuft.ende / 60)}`; art = laeuft.ende - p <= 60 ? 't-knapp' : 't-spiel'; }
+    else if (naechste) { zeit = fmt(naechste.start - p); text = `<b>${naechste.name} beginnt</b><br>um ${minZuZeit(naechste.start / 60)}`; }
+    else if (runden.length) text = '<b>Alle Spiele beendet</b>';
+    const min = Math.round(this.z.versatz / 60);
+    if (this.z.pause !== null) text = '<b>⏸ Angehalten</b>'; else if (min && (laeuft || naechste)) text += ` · Plan ${min > 0 ? '+' : ''}${min} Min.`;
+    const stumm = this.z.ton && this.audio?.state !== 'running';
+    const html = `<span class="zeit">${zeit}</span><span class="text">${text}</span>
+      ${stumm ? '<button type="button" data-timer="ton">🔇 Ton aktivieren</button>' : ''}
+      <button type="button" data-timer="pause" aria-label="${this.z.pause === null ? 'Timer anhalten' : 'Timer fortsetzen'}">${this.z.pause === null ? '⏸' : '▶'}</button>
+      <button type="button" data-timer="menue" aria-label="Timer-Einstellungen">⚙</button>`;
+    // nur bei Änderung neu schreiben, damit Klicks auf die Knöpfe nicht verloren gehen
+    if (this.html !== html) { this.html = html; box.innerHTML = html; }
+    box.className = 'timer-box ' + art;
+    if (box.hidden) { box.hidden = false; $('.kopf').classList.add('mit-timer'); this.hoehe(); }
+    if (uhr) uhr.textContent = zeit;
+    this.anzeige = { zeit, text, art };
+    this.spiegeln();
+  },
+  hoehe() { document.documentElement.style.setProperty('--kopf-h', $('.kopf').offsetHeight + 'px'); },
+  starten(versatz) {
+    this.abbrechen(); this.tonBereit(); this.wachHalten();
+    Object.assign(this.z, { an: true, versatz, pause: null });
+    this.speichern(); this.tick();
+  },
+  pauseUmschalten() {
+    this.abbrechen(); this.tonBereit();
+    if (this.z.pause === null) this.z.pause = this.planJetzt();
+    else { this.z.versatz = this.jetzt() - this.z.pause; this.z.pause = null; }
+    this.speichern(); this.tick();
+  },
+  verschieben(sek) {
+    this.abbrechen();
+    if (this.z.pause === null) this.z.versatz += sek; else this.z.pause -= sek;
+    this.speichern(); this.tick();
+  },
+  async dialog() {
+    this.tonBereit();
+    const runden = this.runden();
+    if (!runden.length) return UI.meldung('Turnier-Timer', '<p>Bitte zuerst in Schritt 4 einen Spielplan erzeugen.</p>');
+    const p = this.planJetzt(), vor = Math.max(0, runden.findIndex(r => r.ende > p));
+    const an = this.z.an;
+    const r = await UI.dialog({
+      titel: 'Turnier-Timer',
+      html: `<p class="klein">Pfiff zu jedem Spielbeginn (1× lang) und Spielende (3× kurz). Lautsprecher einschalten, Fenster geöffnet lassen und den Laptop nicht zuklappen.</p>
+        <label class="feld"><span>${an ? 'Neu starten' : 'Starten'}</span><select name="start" class="breit">
+          <option value="uhr">nach Uhrzeit (Zeiten wie im Spielplan)</option>
+          ${runden.map((x, i) => `<option value="${i}">jetzt sofort mit ${esc(x.name)} (laut Plan ${minZuZeit(x.start / 60)})</option>`).join('')}</select></label>
+        ${an ? `<p class="klein">Verspätung oder Vorsprung ausgleichen: „Plan 1 Min. später“ verschiebt alle folgenden Pfiffe.</p>` : ''}
+        <label class="check"><input type="checkbox" name="ton" ${this.z.ton ? 'checked' : ''}> Mit Ton</label>`,
+      knoepfe: [{ text: 'Schließen', wert: false }, { text: 'Testpfiff', wert: 'test' },
+        ...(an ? [{ text: 'Plan 1 Min. früher', wert: 'frueher' }, { text: 'Plan 1 Min. später', wert: 'spaeter' }, { text: 'Timer beenden', wert: 'aus', klasse: 'btn-gefahr' }] : []),
+        { text: an ? 'Neu starten' : 'Timer starten', wert: 'start', klasse: 'btn-primaer' }],
+      lesen: root => ({ start: $('[name=start]', root).value, ton: $('[name=ton]', root).checked })
+    });
+    const d = r.daten;
+    this.z.ton = d.ton; if (!d.ton) this.abbrechen(); this.speichern();
+    if (r.wert === 'test') { this.tonBereit(); if (this.audio) this.pfiff('start', this.audio.currentTime + .05); return this.dialog(); }
+    if (r.wert === 'frueher') this.verschieben(-60);
+    if (r.wert === 'spaeter') this.verschieben(60);
+    if (r.wert === 'aus') { this.abbrechen(); this.z.an = false; this.speichern(); this.wake?.release?.(); this.tick(); }
+    if (r.wert === 'start') this.starten(d.start === 'uhr' ? 0 : this.jetzt() - runden[+d.start].start);
+  }
+};
+
+/* ==========================================================================
    Bildschirmsperre mit 4-stelligem Code (Buchstaben/Zahlen, Groß/Klein egal).
    Schutz vor neugierigen Blicken und Fingern, keine Verschlüsselung.
    ========================================================================== */
@@ -4128,7 +4339,7 @@ const Sperre = {
     if ($('#sperre')) return;
     const el = document.createElement('div');
     el.id = 'sperre';
-    el.innerHTML = `<form autocomplete="off"><h2>🔒 Gesperrt</h2>
+    el.innerHTML = `<form autocomplete="off"><h2>🔒 Gesperrt</h2><div class="sperr-uhr"></div>
       <input type="password" maxlength="4" aria-label="Sperrcode" autocomplete="off" autocapitalize="off" spellcheck="false">
       <button type="submit" class="btn btn-primaer">Entsperren</button>
       <div class="meldung" role="alert"></div>
@@ -4177,6 +4388,7 @@ async function start() {
   Verlauf.letzteAuto = Date.now();
   UI.render();
   AutoBackup.init();
+  Timer.init();
   if (Sperre.lesen()?.zu) Sperre.zeigen();   // nach dem Neuladen gesperrt bleiben
 }
 start();
