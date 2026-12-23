@@ -247,6 +247,7 @@ body.gesperrt > *:not(#sperre) { visibility: hidden !important; }
 #timer-gross .zeit { font-size: min(30vw, 55vh); font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
 #timer-gross .text { font-size: min(5vw, 8vh); line-height: 1.3; }
 #timer-gross .leiste { position: absolute; top: 12px; right: 12px; display: flex; gap: .5rem; }
+.erg-eingabe input { scroll-margin: 180px 0 40px; }
 .timer-box { display: flex; align-items: center; gap: .6rem; background: #fff; color: var(--blau-900); border-radius: 10px; padding: .25rem .5rem .25rem .8rem; }
 .timer-box[hidden] { display: none; }
 .timer-box .zeit { font-size: 1.9rem; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.1; }
@@ -2675,6 +2676,7 @@ function ereignisseEinrichten() {
   panel.addEventListener('change', e => { const c = e.target.closest('[data-c]'); if (c && AENDERUNG[c.dataset.c]) AENDERUNG[c.dataset.c](c, e); });
   panel.addEventListener('input', e => { const c = e.target.closest('[data-i]'); if (c && EINGABE[c.dataset.i]) EINGABE[c.dataset.i](c, e); });
   panel.addEventListener('keydown', e => {
+    if (e.key.startsWith('Arrow')) return pfeilNavigation(e, panel);
     if (e.key !== 'Enter') return;
     if (e.target.id === 'klassen-neu' && !e.shiftKey) { e.preventDefault(); AKTION['klassen-hinzu'](); return; }
     if (e.target.matches('[data-tor]')) {
@@ -3364,6 +3366,27 @@ AKTION['pdf-hallen'] = el => pdfAktion(() => {
 AKTION['pdf-laufzettel'] = () => pdfAktion(() => PDF.laufzettel());
 
 
+/** Pfeiltasten in den Ergebnisfeldern: ←/→ Feld für Feld, ↑/↓ gleiche Spalte im Spiel darüber/darunter. */
+function pfeilNavigation(e, panel) {
+  const feld = e.target, zeile = feld.closest('.erg-eingabe');
+  if (!zeile || feld.tagName !== 'INPUT' || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const zurueck = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
+  let ziel;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    // im Textfeld (Parcours-Zeit) erst am Textrand weiterspringen
+    if (feld.type === 'text' && !(feld.selectionStart === 0 && feld.selectionEnd === feld.value.length)
+      && (zurueck ? feld.selectionStart > 0 : feld.selectionEnd < feld.value.length)) return;
+    const alle = $$('.erg-eingabe input:not(:disabled)', panel);
+    ziel = alle[alle.indexOf(feld) + (zurueck ? -1 : 1)];
+  } else {
+    const zeilen = $$('.erg-eingabe', panel).filter(z => $('input:not(:disabled)', z));
+    const nachbar = zeilen[zeilen.indexOf(zeile) + (zurueck ? -1 : 1)];
+    if (nachbar) ziel = $$('input', nachbar)[$$('input', zeile).indexOf(feld)];
+  }
+  e.preventDefault();   // Zahlen nicht versehentlich hoch- oder runterzählen
+  if (ziel && !ziel.disabled) { ziel.focus(); ziel.select(); ziel.scrollIntoView({ block: 'nearest' }); }
+}
+
 /* ---------------- Schritt 5: Ergebnisse ---------------- */
 function torFelder(sp) {
   return `<div class="erg-eingabe">
@@ -3409,7 +3432,7 @@ UI.RENDER.ergebnisse = () => {
         ${sel('sport', 'alle Sportarten', S.sportarten.map(s => [s.id, s.name]))}
         ${S.gruppen.length > 1 ? sel('gruppe', 'alle Gruppen', S.gruppen.map(g => [g.id, g.name])) : ''}
       </div>
-      <p class="klein"><span id="erg-zaehler"></span> · Eingetragen wird die Zahl der Tore bzw. Körbe (Basketball: Körbe zählen, nicht Basketball-Punkte). Enter springt ins nächste Feld. Beide Felder leeren = Ergebnis löschen. Änderungen werden sofort gespeichert.</p>
+      <p class="klein"><span id="erg-zaehler"></span> · Eingetragen wird die Zahl der Tore bzw. Körbe (Basketball: Körbe zählen, nicht Basketball-Punkte). Enter springt ins nächste Feld, die Pfeiltasten bewegen dich zwischen den Feldern. Beide Felder leeren = Ergebnis löschen. Änderungen werden sofort gespeichert.</p>
       ${zeilen || '<p class="klein">Keine Spiele für diesen Filter.</p>'}
     </div></div>
     <div class="live"><div class="karte"><h3 style="margin-top:0">Tabelle (live)</h3><div id="live-tabelle"></div></div></div></div>`;
