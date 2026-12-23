@@ -206,7 +206,7 @@ tr.gleichstand td { background: var(--gelb-100); }
 .feld-editor input[type="color"] { width: 44px; height: 40px; padding: 2px; border: 1px solid var(--grau-300); border-radius: 6px; }
 
 /* ---------- Dialoge, Meldungen ---------- */
-.modal-hg { position: fixed; inset: 0; background: rgba(15,45,87,.45); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 1rem; }
+.modal-hg { position: fixed; inset: 0; background: rgba(15,45,87,.45); display: flex; align-items: center; justify-content: center; z-index: 9500; padding: 1rem; }
 .modal { background: #fff; border-radius: 12px; max-width: 560px; width: 100%; max-height: 90vh; overflow: auto; padding: 1.2rem 1.3rem; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
 .modal h2 { margin-top: 0; }
 .modal .knoepfe { display: flex; gap: .5rem; justify-content: flex-end; flex-wrap: wrap; margin-top: 1rem; }
@@ -237,7 +237,7 @@ tr.gleichstand td { background: var(--gelb-100); }
 #sperre .btn { width: 100%; }
 #sperre .meldung { min-height: 1.4em; color: #b00020; margin: .6rem 0; }
 body.gesperrt > *:not(#sperre) { visibility: hidden !important; }
-.kopf.mit-timer { padding-right: 19rem; min-height: 4.6rem; }
+.kopf.mit-timer { padding-right: 21.5rem; min-height: 4.6rem; }
 .kopf.mit-timer .btn { padding: .3rem .55rem; min-height: 0; font-size: .82rem; }
 .timer-box { position: absolute; right: .6rem; top: 50%; transform: translateY(-50%); cursor: pointer; }
 @media (max-width: 800px) { .kopf.mit-timer { padding-right: 1rem; } .timer-box { position: static; transform: none; margin-left: auto; } }
@@ -4182,14 +4182,16 @@ const Timer = {
     const el = document.createElement('div');
     el.id = 'timer-gross';
     el.innerHTML = `<div class="leiste"><button type="button" class="btn btn-hell" data-g="vollbild">Vollbild</button>
+      <button type="button" class="btn btn-hell" data-g="weiter">⏭ Nächste Runde</button>
       <button type="button" class="btn btn-hell" data-g="fenster">In eigenem Fenster</button>
       <button type="button" class="btn btn-hell" data-g="zu" aria-label="Schließen">✕ Schließen</button></div>
       <div class="zeit"></div><div class="text"></div>`;
     const zu = () => { el.remove(); document.removeEventListener('keydown', taste); if (document.fullscreenElement) document.exitFullscreen(); };
-    const taste = e => { if (e.key === 'Escape' && !$('#sperre')) zu(); };
+    const taste = e => { if (e.key === 'Escape' && !$('#sperre') && !$('.modal-hg')) zu(); };
     el.addEventListener('click', e => {
       const g = e.target.closest('[data-g]')?.dataset.g;
       if (g === 'zu') zu();
+      if (g === 'weiter') this.springen();
       if (g === 'vollbild') { if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen?.(); }
       if (g === 'fenster') { if (this.eigenesFenster()) zu(); }
     });
@@ -4241,7 +4243,7 @@ const Timer = {
     $('#timer-box').addEventListener('click', e => {
       const b = e.target.closest('[data-timer]');
       if (!b) return this.gross();
-      if (b.dataset.timer === 'pause') this.pauseUmschalten(); else if (b.dataset.timer === 'ton') this.tonBereit(); else this.dialog();
+      if (b.dataset.timer === 'pause') this.pauseUmschalten(); else if (b.dataset.timer === 'ton') this.tonBereit(); else if (b.dataset.timer === 'weiter') this.springen(); else this.dialog();
     });
     this.tick();
   },
@@ -4297,6 +4299,7 @@ const Timer = {
     const html = `<span class="zeit">${zeit}</span><span class="text">${text}</span>
       ${stumm ? '<button type="button" data-timer="ton">🔇 Ton aktivieren</button>' : ''}
       <button type="button" data-timer="pause" aria-label="${this.z.pause === null ? 'Timer anhalten' : 'Timer fortsetzen'}">${this.z.pause === null ? '⏸' : '▶'}</button>
+      <button type="button" data-timer="weiter" aria-label="Zur nächsten Runde springen" title="Zur nächsten Runde springen">⏭</button>
       <button type="button" data-timer="menue" aria-label="Timer-Einstellungen">⚙</button>`;
     // nur bei Änderung neu schreiben, damit Klicks auf die Knöpfe nicht verloren gehen
     if (this.html !== html) { this.html = html; box.innerHTML = html; }
@@ -4322,6 +4325,22 @@ const Timer = {
     this.abbrechen();
     if (this.z.pause === null) this.z.versatz += sek; else this.z.pause -= sek;
     this.speichern(); this.tick();
+  },
+  /** Pause verkürzen oder Runden überspringen: direkt an den Anpfiff (oder 1 Min. davor) einer späteren Runde. */
+  async springen() {
+    this.tonBereit();
+    const runden = this.runden(), p = this.planJetzt(), ab = runden.findIndex(r => r.start > p);
+    if (ab < 0) { UI.toast('Es gibt keine weitere Runde mehr.', 'info'); return; }
+    const r = await UI.dialog({
+      titel: 'Zur nächsten Runde springen',
+      html: `<label class="feld"><span>Runde</span><select name="runde" class="breit">
+          ${runden.slice(ab).map((x, i) => `<option value="${ab + i}">${esc(x.name)} (laut Plan ${minZuZeit(x.start / 60)})</option>`).join('')}</select></label>
+        <p class="klein">Alle folgenden Zeiten und Pfiffe verschieben sich mit. Bei „In 1 Minute“ läuft vorher noch die Audiodatei für die Pause.</p>`,
+      knoepfe: [{ text: 'Abbrechen', wert: false }, { text: 'In 1 Minute anpfeifen', wert: 60 }, { text: 'Jetzt anpfeifen', wert: 'jetzt', klasse: 'btn-primaer' }],
+      lesen: root => +$('[name=runde]', root).value
+    });
+    if (!r.wert) return;
+    this.starten(this.jetzt() - runden[r.daten].start + (r.wert === 'jetzt' ? 0 : r.wert));
   },
   async dialog() {
     this.tonBereit();
