@@ -230,6 +230,13 @@ tr.gleichstand td { background: var(--gelb-100); }
   .erg-zeile .erg-eingabe { grid-column: 1 / -1; justify-content: center; }
 }
 
+#sperre { position: fixed; inset: 0; z-index: 99999; display: flex; align-items: center; justify-content: center; background: #0f2c57; padding: 16px; }
+#sperre form { background: #fff; color: #1f2933; border-radius: 12px; padding: 1.6rem; width: min(100%, 340px); text-align: center; }
+#sperre h2 { margin: 0 0 .8rem; }
+#sperre input[type=password] { width: 100%; font-size: 2rem; text-align: center; letter-spacing: .5em; padding: .4rem 0 .4rem .5em; margin-bottom: .8rem; }
+#sperre .btn { width: 100%; }
+#sperre .meldung { min-height: 1.4em; color: #b00020; margin: .6rem 0; }
+body.gesperrt > *:not(#sperre) { visibility: hidden !important; }
 </style>
 </head>
 <body>
@@ -251,6 +258,7 @@ tr.gleichstand td { background: var(--gelb-100); }
     <button class="btn btn-hell" data-global="backup-speichern" title="Kompletten Turnierstand als .json-Datei herunterladen">Backup speichern</button>
     <button class="btn btn-hell" data-global="backup-laden" title="Turnierstand aus einer .json-Datei wiederherstellen">Backup laden</button>
     <button class="btn btn-hell" data-global="autobackup" id="knopf-autobackup" title="Automatisch in eine gewählte Datei sichern (Edge/Chrome)">Auto-Backup</button>
+    <button class="btn btn-hell" data-global="sperren" title="Bildschirm mit einem 4-stelligen Code sperren">🔒 Sperren</button>
     <button class="btn btn-hell" data-global="verlauf" title="Frühere Stände ansehen und wiederherstellen (Rückgängig)">↶ Frühere Stände</button>
     <input type="file" id="backup-datei" accept=".json,application/json" hidden>
   </div>
@@ -2629,6 +2637,7 @@ function ereignisseEinrichten() {
       if (g.dataset.global === 'backup-laden') $('#backup-datei').click();
       if (g.dataset.global === 'verlauf') Verlauf.zeigen();
       if (g.dataset.global === 'autobackup') AutoBackup.dialog();
+      if (g.dataset.global === 'sperren') Sperre.sperren();
     }
   });
   $('#backup-datei').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) Backup.laden(f); });
@@ -3974,6 +3983,7 @@ UI.RENDER.einstellungen = () => {
         <button class="btn btn-primaer" data-a="backup-speichern">Backup speichern</button>
         <button class="btn" data-a="backup-laden">Backup laden</button>
         <button class="btn" data-a="autobackup">Auto-Backup …</button>
+        <button class="btn" data-a="sperrcode">Sperrcode ändern …</button>
         <button class="btn" data-a="verlauf">↶ Frühere Stände …</button>
         <span class="trenner"></span>
         <button class="btn btn-gefahr" data-a="neues-turnier">Neues Turnier …</button>
@@ -4012,6 +4022,7 @@ AKTION['backup-speichern'] = () => Backup.speichern();
 AKTION['backup-laden'] = () => $('#backup-datei').click();
 AKTION.verlauf = () => Verlauf.zeigen();
 AKTION.autobackup = () => AutoBackup.dialog();
+AKTION.sperrcode = () => Sperre.aendern();
 AKTION['neues-turnier'] = async () => {
   const r = await UI.dialog({
     titel: 'Neues Turnier anlegen',
@@ -4055,6 +4066,106 @@ AKTION['neues-turnier'] = async () => {
 /* ==========================================================================
    11  START
    ========================================================================== */
+/* ==========================================================================
+   Bildschirmsperre mit 4-stelligem Code (Buchstaben/Zahlen, Groß/Klein egal).
+   Schutz vor neugierigen Blicken und Fingern, keine Verschlüsselung.
+   ========================================================================== */
+const Sperre = {
+  KEY: 'ballturnier.sperre',
+  daten: null,
+  fehlversuche: 0,
+  wartenBis: 0,
+  lesen() { try { this.daten = JSON.parse(localStorage.getItem(this.KEY)); } catch (e) { /* egal */ } return this.daten; },
+  schreiben() { try { if (this.daten) localStorage.setItem(this.KEY, JSON.stringify(this.daten)); else localStorage.removeItem(this.KEY); } catch (e) { /* Sperre gilt dann nur bis zum Neuladen */ } },
+  hash(code, salz) { let h = 2166136261; for (const c of salz + code.toLowerCase()) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0; return h.toString(16); },
+  passt(code) { return !!this.daten && this.hash(code, this.daten.salz) === this.daten.hash; },
+  gueltig(code) { return /^[A-Za-z0-9]{4}$/.test(code); },
+  /** Neuen Code festlegen (zweimal eingeben). true, wenn gesetzt. */
+  async neu() {
+    const feld = (name, text) => `<label class="feld"><span>${text}</span><input type="password" name="${name}" maxlength="4" autocomplete="new-password" autocapitalize="off" spellcheck="false"></label>`;
+    let fehler = '';
+    for (;;) {
+      const r = await UI.dialog({
+        titel: 'Sperrcode festlegen',
+        html: `${fehler ? `<div class="hinweis warn">${fehler}</div>` : ''}<p>4 Zeichen, Buchstaben (ohne Umlaute) oder Zahlen. Groß- und Kleinschreibung ist egal.</p>
+          <div class="zeile">${feld('a', 'Code')}${feld('b', 'Code wiederholen')}</div>
+          <p class="klein">Code vergessen? Dann lässt sich die Sperre nur mit einer Backup-Datei dieses Turniers aufheben. Bitte ein Backup aufbewahren.</p>`,
+        knoepfe: [{ text: 'Abbrechen', wert: false }, { text: 'Code speichern', wert: true, klasse: 'btn-primaer' }],
+        lesen: root => Object.fromEntries($$('input', root).map(i => [i.name, i.value]))
+      });
+      if (!r.wert) return false;
+      const { a, b } = r.daten;
+      if (!this.gueltig(a)) { fehler = 'Der Code braucht genau 4 Buchstaben oder Zahlen.'; continue; }
+      if (a.toLowerCase() !== b.toLowerCase()) { fehler = 'Die beiden Eingaben stimmen nicht überein.'; continue; }
+      const salz = uid('s');
+      this.daten = { salz, hash: this.hash(a, salz), zu: false };
+      this.schreiben();
+      return true;
+    }
+  },
+  async sperren() {
+    if (!this.lesen()) {
+      if (!(await this.neu())) return;
+      if (!S.meta.letztesBackup) Backup.speichern();   // Rettungsweg, falls der Code vergessen wird
+    }
+    this.daten.zu = true;
+    this.schreiben();
+    this.zeigen();
+  },
+  async aendern() {
+    if (this.lesen()) {
+      const r = await UI.dialog({
+        titel: 'Sperrcode ändern', html: '<label class="feld"><span>Bisheriger Code</span><input type="password" maxlength="4" autocomplete="off"></label>',
+        knoepfe: [{ text: 'Abbrechen', wert: false }, { text: 'Weiter', wert: true, klasse: 'btn-primaer' }],
+        lesen: root => $('input', root).value
+      });
+      if (!r.wert) return;
+      if (!this.passt(r.daten)) { UI.toast('Der bisherige Code ist falsch.', 'fehler'); return; }
+    }
+    if (await this.neu()) UI.toast('Sperrcode gespeichert.', 'ok');
+  },
+  zeigen() {
+    if ($('#sperre')) return;
+    const el = document.createElement('div');
+    el.id = 'sperre';
+    el.innerHTML = `<form autocomplete="off"><h2>🔒 Gesperrt</h2>
+      <input type="password" maxlength="4" aria-label="Sperrcode" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button type="submit" class="btn btn-primaer">Entsperren</button>
+      <div class="meldung" role="alert"></div>
+      <label class="klein" style="cursor:pointer;text-decoration:underline">Code vergessen? Backup-Datei wählen<input type="file" accept=".json,application/json" hidden></label></form>`;
+    const rest = () => [...document.body.children].filter(x => x !== el && x.tagName !== 'SCRIPT');
+    const eingabe = () => $('input[type=password]', el), meldung = t => { $('.meldung', el).textContent = t; };
+    const oeffnen = () => {
+      rest().forEach(x => { x.inert = false; });
+      document.body.classList.remove('gesperrt');
+      el.remove();
+      this.fehlversuche = 0;
+      UI.render();
+    };
+    $('form', el).addEventListener('submit', e => {
+      e.preventDefault();
+      const warten = Math.ceil((this.wartenBis - Date.now()) / 1000);
+      if (warten > 0) { meldung(`Zu viele Versuche. Bitte ${warten} s warten.`); return; }
+      if (this.passt(eingabe().value)) { this.daten.zu = false; this.schreiben(); oeffnen(); return; }
+      eingabe().value = '';
+      if (++this.fehlversuche >= 5) { this.fehlversuche = 0; this.wartenBis = Date.now() + 30000; meldung('5 falsche Versuche. Bitte 30 s warten.'); } else meldung('Falscher Code.');
+    });
+    $('input[type=file]', el).addEventListener('change', async e => {
+      const f = e.target.files[0]; e.target.value = '';
+      if (!f) return;
+      let ok = false;
+      try { ok = !!S.meta.erstelltAm && JSON.parse(await f.text()).meta?.erstelltAm === S.meta.erstelltAm; } catch (err) { /* keine Backup-Datei */ }
+      if (!ok) { meldung('Diese Datei ist kein Backup dieses Turniers.'); return; }
+      this.daten = null; this.schreiben(); oeffnen();
+      UI.toast('Entsperrt. Der alte Sperrcode wurde gelöscht.', 'ok', 5000);
+    });
+    document.body.appendChild(el);
+    rest().forEach(x => { x.inert = true; });
+    document.body.classList.add('gesperrt');
+    eingabe().focus();
+  }
+};
+
 async function start() {
   S = Speicher.laden();
   const neu = !S;
@@ -4066,6 +4177,7 @@ async function start() {
   Verlauf.letzteAuto = Date.now();
   UI.render();
   AutoBackup.init();
+  if (Sperre.lesen()?.zu) Sperre.zeigen();   // nach dem Neuladen gesperrt bleiben
 }
 start();
 
